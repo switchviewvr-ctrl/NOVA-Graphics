@@ -8,7 +8,7 @@ A free desktop graphics plugin by SwitchViewVR. NOVA adds neural rendering, adju
 
 **[Download NOVA Graphics for Windows (221 MB)](https://github.com/switchviewvr-ctrl/NOVA-Graphics/releases/download/v0.1.0-beta/NOVA-0.1.0-Beta-BepInEx5-Win64.zip)** · [Beta release notes](https://github.com/switchviewvr-ctrl/NOVA-Graphics/releases/tag/v0.1.0-beta)
 
-Use the Windows ZIP for installation. The source archive contains code only.
+The **Windows ZIP** includes both NVIDIA runtime files (`nvngx_dlss.dll` and `nvngx_dlssnr.dll`) in `BepInEx/NOVA/NR/`. No separate DLL download is needed. The **source archives** omit both files.
 
 1. Close VaM. If you have no loader, install BepInEx 5 x64 beside VaM.exe. The Windows package includes an optional copy. Preserve any existing loader configuration.
 2. Merge the release's BepInEx folder into the VaM directory.
@@ -32,7 +32,7 @@ Supply a local VaM installation, [BepInEx 5.4.23.5 x64](https://github.com/BepIn
 
 If your BepInEx folder is elsewhere, pass -BepInEx with the directory containing core. Output goes to out/stage/BepInEx. Each build creates the managed plugin, both native adapters and five lighting shaders.
 
-For runtime use, supply the two original NVIDIA files separately under out/stage/BepInEx/NOVA/NR before installing. The tested Windows release uses version 310.9.16.0. NR checks the file hash at startup when enabled. The native adapter named nvngx.dll is built from native/ngx and must remain beside them.
+If you build from source, copy `nvngx_dlss.dll` and `nvngx_dlssnr.dll` into `out/stage/BepInEx/NOVA/NR/` before installing. The tested Windows release uses version 310.9.16.0. NR checks the file hash at startup when enabled. The native adapter named nvngx.dll is built from native/ngx and must remain beside them.
 
 | File | Tested SHA-256 |
 | --- | --- |
@@ -46,6 +46,6 @@ The managed folder contains the BepInEx entry point, UI and camera integration. 
 
 SwitchViewVR's original NOVA source is available under the [MIT License](LICENSE). Contributions and commercial reuse of that code are welcome. Keep the copyright and license notice with copies or substantial portions.
 
-Third-party software retains its own terms. This repository does not include NVIDIA SDK files, models, runtime binaries, VaM, Unity or BepInEx. The MIT grant does not cover those components or authorize redistribution of a linked SDK. Review the [NVIDIA SDK terms](https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt) and applicable runtime terms before distributing builds.
+Third-party software retains its own terms. The Git source tree excludes NVIDIA SDK files, models, runtime binaries, VaM, Unity and BepInEx. The Windows release ZIP bundles the two NVIDIA DLLs listed above, an optional BepInEx package and license files under `Licenses/`. The MIT grant does not cover those components or authorize redistribution of a linked SDK. Review the [NVIDIA SDK terms](https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt) and applicable runtime terms before distributing builds.
 
 NOVA is an independent community project. NVIDIA and DLSS are trademarks of NVIDIA Corporation. No endorsement by NVIDIA or Meshed VR is implied.
