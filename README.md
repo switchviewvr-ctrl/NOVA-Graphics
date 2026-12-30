@@ -1,8 +1,17 @@
 # NOVA Graphics
 
-A free desktop graphics plugin by SwitchViewVR. NOVA adds neural rendering, adjustable render resolution, regional controls and lighting effects to Virt-A-Mate.
+A free desktop and VR graphics plugin by SwitchViewVR. NOVA adds neural rendering, adjustable render resolution, regional controls and lighting effects to Virt-A-Mate.
 
-**Public beta 0.1.0** · Windows x64 · VaM 1.22.0.13 · NVIDIA RTX · Direct3D 11
+**Public beta 0.1.1** · Windows x64 · VaM 1.22.0.13 · NVIDIA RTX · Direct3D 11
+
+> [!WARNING]
+> **VR users — turn ASW (Asynchronous Spacewarp) off.** Synthesized frames can make straight edges ripple and objects wobble during motion. Change this in your VR runtime. NOVA leaves your runtime settings untouched.
+
+## VR beta
+
+NOVA now processes each eye separately for Neural Rendering and Super Resolution. Lighting also supports stereo rendering. Headset and runtime coverage is limited.
+
+If performance drops, lower the headset render resolution and start with one Neural Rendering pass. Press F6 to compare with the original view. If custom hair looks transparent, press **Ctrl+H** to cycle between Fuller (default), Cutout and Original.
 
 ## Features
 
@@ -14,7 +23,7 @@ A free desktop graphics plugin by SwitchViewVR. NOVA adds neural rendering, adju
 
 ## Could NOVA run on AMD?
 
-**Version 0.1.0 only starts on NVIDIA GPUs.** I don't have an AMD GPU to test with, so I can't confirm Radeon compatibility or performance.
+**Version 0.1.1 only starts on NVIDIA GPUs.** I don't have an AMD GPU to test with, so I can't confirm Radeon compatibility or performance.
 
 Hair shading works through Unity materials and could be a first candidate for AMD support. Neural Guiding, ray-traced shadows and reflections, skin scattering and HDR tonemapping could also be possible on Radeon GPUs with DirectX Raytracing 1.1 support. They share a lighting backend that would need to be enabled and tested on AMD.
 
@@ -22,17 +31,17 @@ DLSS Super Resolution and Neural Rendering rely on NVIDIA libraries in this buil
 
 ## Play
 
-**[Download NOVA Graphics for Windows (221 MB)](https://github.com/switchviewvr-ctrl/NOVA-Graphics/releases/download/v0.1.0-beta/NOVA-0.1.0-Beta-BepInEx5-Win64.zip)** · [Beta release notes](https://github.com/switchviewvr-ctrl/NOVA-Graphics/releases/tag/v0.1.0-beta)
+**[Download NOVA Graphics for Windows](https://github.com/switchviewvr-ctrl/NOVA-Graphics/releases/download/v0.1.1-beta/NOVA-0.1.1-Beta-BepInEx5-Win64.zip)** · [Beta release notes](https://github.com/switchviewvr-ctrl/NOVA-Graphics/releases/tag/v0.1.1-beta)
 
 The **Windows ZIP** includes both NVIDIA runtime files (`nvngx_dlss.dll` and `nvngx_dlssnr.dll`) in `BepInEx/NOVA/NR/`. No separate DLL download is needed. The **source archives** omit both files.
 
 1. Close VaM. If you have no loader, install BepInEx 5 x64 beside VaM.exe. The Windows package includes an optional copy. Preserve any existing loader configuration.
 2. Merge the release's BepInEx folder into the VaM directory.
-3. Launch in desktop mode. F5 toggles the menu and F6 compares the original image.
+3. Launch VaM in desktop or VR mode. F5 toggles the menu and F6 compares the original image.
 
 Under DLSS → NR, choose Original, Refined or Stylized. Original is the first neural look. Use F6 for the unprocessed VaM view. Standard runs one pass, Enhanced runs two, and Ultra estimates a third from two passes. Targeting lets you adjust Effect Strength, Light & Color and Detail Strength per area. Under SR, Processing Order sets whether Neural Rendering runs before or after Super Resolution.
 
-Start with 50% reflection resolution. Hidden parts of characters can disappear in reflections. Lighting effects are session-only. This beta targets NVIDIA desktop use. VR and the experimental portable backend are outside this release.
+Start with 50% reflection resolution. Hidden parts of characters can disappear in reflections. Lighting effects are session-only. The experimental portable backend is outside this release.
 
 To uninstall, remove BepInEx/plugins/SwitchViewVR.NOVA.dll and BepInEx/NOVA with VaM closed.
 

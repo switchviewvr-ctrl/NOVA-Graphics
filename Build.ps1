@@ -21,8 +21,8 @@ $pt="$stage/NOVA/PTLab"
 New-Item -ItemType Directory -Force "$stage/plugins","$stage/NOVA/NR",$pt | Out-Null
 Push-Location $out
 try {
- $refs=foreach($name in 'mscorlib','System','System.Core','UnityEngine','UnityEngine.CoreModule','UnityEngine.IMGUIModule','UnityEngine.InputModule','UnityEngine.TextRenderingModule','Assembly-CSharp'){"/reference:$managed\$name.dll"}
- $files=foreach($unit in 'Controller','Indirect','NovaCaptureNR','NovaDirectNR','NovaRegions','Portable','Lab','Entry'){"$PSScriptRoot/managed/$unit.cs"}
+ $refs=foreach($name in 'mscorlib','System','System.Core','UnityEngine','UnityEngine.CoreModule','UnityEngine.VRModule','UnityEngine.IMGUIModule','UnityEngine.InputModule','UnityEngine.TextRenderingModule','Assembly-CSharp'){"/reference:$managed\$name.dll"}
+ $files=foreach($unit in 'Controller','Indirect','NovaCaptureNR','NovaDirectNR','NovaRegions','Portable','Lab','Entry','Stereo'){"$PSScriptRoot/managed/$unit.cs"}
  & dotnet $csc /noconfig /nostdlib /target:library /nologo /optimize+ "/out:$stage/plugins/SwitchViewVR.NOVA.dll" $refs "/reference:$core" $files
  if($LASTEXITCODE){throw 'Managed compilation failed.'}
  & "$PSScriptRoot/native.cmd" $vs $sdk

@@ -39,7 +39,7 @@ public partial class Controller{
   Label(new Rect(17,182,200,24),"Render Scale",13,Color.white);
   Label(new Rect(214,182,112,24),percent==100?"100%  DLAA":percent+"%",13,gold,true,TextAnchor.MiddleRight);
   DrawTrack(hit,(percent-33)/67f);
-  Label(new Rect(17,232,310,23),RenderSize(Screen.width,percent)+" × "+RenderSize(Screen.height,percent)+"  →  "+Screen.width+" × "+Screen.height,13,Color.white);
+  Label(new Rect(17,232,310,23),XR?"VR / per-eye processing scale":RenderSize(Screen.width,percent)+" × "+RenderSize(Screen.height,percent)+"  →  "+Screen.width+" × "+Screen.height,13,Color.white);
   Label(new Rect(17,253,310,20),srDrag!=0?"Release to apply":"Double-click to reset to 67%",11,muted);
  }
  internal bool srOn,srFirst,regions;
@@ -81,8 +81,8 @@ public partial class Controller{
  string nrFault="";
  bool verifiedNR;
  void TickNR(){
-  Camera cam=Camera.main;
-  if((!useNR&&!srOn)||!live||!cam||cam.stereoEnabled||!SuperController.singleton||SuperController.singleton.isLoading){
+  Camera cam=sceneCamera;
+  if((!useNR&&!srOn)||!live||!cam||!SuperController.singleton||SuperController.singleton.isLoading){
    ReleaseNR();return;
   }
   if(nrFault!="")return;
@@ -132,7 +132,7 @@ public partial class Controller{
   if(compare)return "VaM preview    F6 to return";
 
   if(!SuperController.singleton||SuperController.singleton.isLoading)return "Waiting for scene";
-  if(Camera.main&&Camera.main.stereoEnabled)return "Desktop mode only";
+  if(XR&&!sceneCamera)return "Waiting for VR camera";
   if(nrFault!="")return nrFault;
   return !nrCam?"Waiting for camera":"";
  }
@@ -210,6 +210,7 @@ public sealed partial class NovaCameraNR:MonoBehaviour{
  }
  static void Drop(ref RenderTexture r){if(r)Destroy(r);r=null;}
  void Clear(){
+  ClearPacked();
   if(cmd!=null){if(cam)cam.RemoveCommandBuffer(CameraEvent.BeforeImageEffects,cmd);cmd.Release();cmd=null;}
   if(masks!=null){masks.Dispose();masks=null;}
   Drop(ref reduced);Drop(ref input);Drop(ref output);Drop(ref motion);Drop(ref depth);Drop(ref scaled);Drop(ref bigMotion);fresh=true;
@@ -221,11 +222,12 @@ public sealed partial class NovaCameraNR:MonoBehaviour{
  }
  void OnDisable(){
   Camera.onPreCull-=ObserveCamera;StopExtras();OnPostRender();Restore();if(cam)cam.depthTextureMode&=~added;
-  if(Controller.nrEvent!=IntPtr.Zero)GL.IssuePluginEvent(Controller.nrEvent,-1);
+  if(Controller.nrEvent!=IntPtr.Zero)GL.IssuePluginEvent(Controller.nrEvent,vrDiagnostics>0?-2:-1);
   if(Controller.srEvent!=IntPtr.Zero)GL.IssuePluginEvent(Controller.srEvent,-1);
  }
  void LateUpdate(){
   if(!owner||!cam)return;
+  if(Controller.XR||cam.stereoEnabled)return;
   PrepareExtras();
   if(low&&Controller.srState()<0){owner.srOn=false;Debug.LogWarning("NOVA SR unavailable. Restoring native resolution.");}
   if(low&&(!owner.srOn||appliedPercent!=owner.srPercent||nrBefore!=owner.srFirst||display.width!=Screen.width||display.height!=Screen.height||(cam.targetTexture&&cam.targetTexture!=low))){
@@ -244,10 +246,10 @@ public sealed partial class NovaCameraNR:MonoBehaviour{
  }
  static float Halton(int k,int b){float v=0,f=1;while(k>0){f/=b;v+=f*(k%b);k/=b;}return v-.5f;}
  void OnPreCull(){
-  SplitOverlay();
+  if(!Controller.XR)SplitOverlay();
   if(owner&&owner.regions&&input&&owner.useNR){
    try{
-    if(masks==null)masks=new NovaRegions(cam,input.width,input.height);
+    if(masks==null)masks=new NovaRegions(cam,packedColor?input.width*2:input.width,input.height);
     masks.Render(owner);
    }catch(Exception e){Debug.LogException(e);owner.regions=false;if(masks!=null)masks.Dispose();masks=null;}
   }else if(masks!=null){masks.Dispose();masks=null;}
@@ -259,7 +261,9 @@ public sealed partial class NovaCameraNR:MonoBehaviour{
  }
  void OnPostRender(){RestoreOverlay();if(jittered&&cam){cam.ResetProjectionMatrix();cam.nonJitteredProjectionMatrix=cam.projectionMatrix;jittered=false;}}
  void OnRenderImage(RenderTexture src,RenderTexture dst){
-  if(!owner||!owner.live){Graphics.Blit(src,dst);return;}
+  if(!owner||!owner.live){Controller.PassThrough(src,dst);return;}
+  if(Controller.XR){StereoFrame(src,dst);return;}
+  if(cam.stereoEnabled){Graphics.Blit(src,dst);return;}
   if(owner.portable){PortableFrame(src,dst);return;}
   bool sr=low&&owner.srOn,first=sr&&nrBefore;
   int w=src.width,h=src.height,nw=sr&&!first?display.width:w,nh=sr&&!first?display.height:h;

@@ -59,7 +59,7 @@ public partial class Controller{
  var sc=SuperController.singleton;
  if(!sc||sc.isLoading){refreshPT=true;retryAt=0;retries=0;return;}
  if(scenePT!=sc.LoadedSceneName){scenePT=sc.LoadedSceneName;refreshPT=true;retryAt=0;retries=0;failure="";}
- if(!renderLighting||!Camera.main||Camera.main.stereoEnabled){StopDriver();return;}
+ if(!renderLighting||!sceneCamera){StopDriver();return;}
  if(!live){restart=true;return;}
  if(callback==IntPtr.Zero)LoadPT();
  if(callback==IntPtr.Zero){Array.Clear(effects,0,effects.Length);return;}
@@ -92,7 +92,7 @@ public partial class Controller{
  if((oldAO==0)!=(ao==0)||Mathf.Abs(oldBleed-bleed)>.1f)restart=true;
  if(ptMode!=0&&Button(new Rect(17,302,151,26),"Indirect only",only)){only=!only;restart=true;}
  if(ptMode!=0&&Button(new Rect(175,302,151,26),"Rescan scene",false))refreshPT=true;
- var status=failure!=""?failure:!live?"Enable NOVA / exit F6":Camera.main&&Camera.main.stereoEnabled?"Desktop only":ptMode==0?"Off   /   F8 toggle":nrFault!=""?nrFault:refreshPT||PTState()==0?"Starting":"Active";
+ var status=failure!=""?failure:!live?"Enable NOVA / exit F6":XR&&!sceneCamera?"Waiting for VR camera":ptMode==0?"Off   /   F8 toggle":nrFault!=""?nrFault:refreshPT||PTState()==0?"Starting":"Active";
  Label(new Rect(17,334,310,24),status,12,muted);
  }
  Dictionary<Texture,Color> averages=new Dictionary<Texture,Color>();
@@ -128,7 +128,7 @@ public partial class Controller{
  float[] offsetsPT;
  void ScanPT(){
  averages.Clear();
- var p=new List<Vector3>();var cam=Camera.main;
+ var p=new List<Vector3>();var cam=sceneCamera;
  int meshes=0,skins=0;
  foreach(var f in FindObjectsOfType<MeshFilter>()){
  var m=f.sharedMesh; var r=f.GetComponent<MeshRenderer>();
@@ -187,12 +187,18 @@ public partial class Controller{
  static void AddPT(List<Vector3> p,Vector3[] v,int[] ix,Vector3 col){
  for(int i=0;i+2<ix.Length&&p.Count<7200000;i+=3){p.Add(v[ix[i]]);p.Add(v[ix[i+1]]);p.Add(v[ix[i+2]]);p.Add(col);}
  }
- internal void RenderPT(Camera cam,RenderTexture color,RenderTexture z,bool reset){
+ internal void RenderPT(Camera cam,RenderTexture color,RenderTexture z,bool reset,int eye){
  if(!renderLighting||refreshPT||!z||triangles==0)return;
- var vp=GL.GetGPUProjectionMatrix(cam.projectionMatrix,true)*cam.worldToCameraMatrix;
+
+ if(eye<0)return;
+ var index=(Camera.StereoscopicEye)eye;
+ var view=XR?cam.GetStereoViewMatrix(index):cam.worldToCameraMatrix;
+ var proj=XR?cam.GetStereoProjectionMatrix(index):cam.projectionMatrix;
+ var origin=XR?view.inverse.MultiplyPoint3x4(Vector3.zero):cam.transform.position;
+ var vp=GL.GetGPUProjectionMatrix(proj,true)*view;
  var ivp=vp.inverse;
  for(int k=0;k<16;k++){data[k]=vp[k];data[k+16]=ivp[k];}
- for(int k=0;k<3;k++)data[48+k]=cam.transform.position[k];
+ for(int k=0;k<3;k++)data[48+k]=origin[k];
  int j=0;
  foreach(var l in lamps){
  if(!l||!l.isActiveAndEnabled||l.type==LightType.Area||l.intensity<=0)continue;
@@ -214,7 +220,7 @@ public partial class Controller{
    for(int jx=0;jx<3;jx++)offsetsPT[k*3+jx]=offset[jx];
   }
  }catch(Exception e){Boot.Log(e.ToString());refreshPT=true;retryAt=Time.realtimeSinceStartup+.5f;return;}
- int slot=PTSubmit(color.GetNativeTexturePtr(),z.GetNativeTexturePtr(),data,restart||reset?1:0,verticesPT,offsetsPT,verticesPT.Length);
+ int slot=PTSubmit(color.GetNativeTexturePtr(),z.GetNativeTexturePtr(),data,(restart||reset?1:0)|(XR?4|(eye<<1):0),verticesPT,offsetsPT,verticesPT.Length);
  if(slot>=0){GL.IssuePluginEvent(callback,slot);restart=false;}
  }
 }

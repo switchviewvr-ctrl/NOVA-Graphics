@@ -39,9 +39,9 @@ public sealed partial class Controller:MonoBehaviour{
   if(Input.GetKeyDown(KeyCode.F6))compare=!compare;
   elapsed+=Time.unscaledDeltaTime;frames++;
   if(elapsed>.5f){ms=elapsed*1000f/frames;elapsed=0;frames=0;Save();}
-  TickPT();TickGI();TickNR();
+  SelectCamera();TickHair();TickPT();TickGI();TickNR();
  }
- void OnDisable(){ReleaseNR();ReleaseGI();StopDriver();SelectPT(0);Save();}
+ void OnDisable(){ReleaseHair();ReleaseNR();ReleaseGI();StopDriver();SelectPT(0);Save();}
  static Color gold=new Color32(239,198,92,255),muted=new Color32(206,198,179,255),black=new Color32(14,14,14,255);
  void Box(Rect r,Color c){var old=GUI.color;GUI.color=c;GUI.DrawTexture(r,Texture2D.whiteTexture);GUI.color=old;}
  GUIStyle label;

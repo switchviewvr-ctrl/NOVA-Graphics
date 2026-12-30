@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
 public partial class Controller{
- NovaIndirect giCam;
+ NovaIndirectBase giCam;
  internal bool IsTestRun{get{return qa;}}
  static readonly string[] labels={"Raytraced shadows","Skin scattering","Raytraced reflections","Hair shading","HDR tonemapping"};
  internal readonly bool[] effects=new bool[labels.Length];
@@ -16,12 +16,12 @@ public partial class Controller{
  float Amount(int i){return effects[i]?level[i]:0;}
  void ReleaseGI(){if(giCam){giCam.enabled=false;Destroy(giCam);giCam=null;}}
  void TickGI(){
-  var cam=Camera.main;
-  if(portable||(!renderLighting&&!effects[3])||!live||!cam||cam.stereoEnabled||!SuperController.singleton||SuperController.singleton.isLoading){
+  var cam=sceneCamera;
+  if(portable||(!renderLighting&&!effects[3])||!live||!cam||!SuperController.singleton||SuperController.singleton.isLoading){
    if(giCam){ReleaseNR();ReleaseGI();}return;
   }
   if(giCam&&giCam.gameObject==cam.gameObject)return;
-  ReleaseNR();ReleaseGI();giCam=cam.gameObject.AddComponent<NovaIndirect>();giCam.owner=this;
+  ReleaseNR();ReleaseGI();giCam=XR?(NovaIndirectBase)cam.gameObject.AddComponent<NovaStereoLighting>():cam.gameObject.AddComponent<NovaIndirect>();giCam.owner=this;
  }
  void DrawLighting(){
   lightingPage=Options(118,lightingPages,lightingPage);
@@ -44,22 +44,38 @@ public partial class Controller{
   Label(new Rect(69,ry,145,23),"Reflection resolution",11,Color.white);
   reflectionScale=Mathf.RoundToInt(Track(new Rect(214,ry,68,23),reflectionScale,33,100,33));
   Label(new Rect(284,ry,44,23),reflectionScale+"%",10,gold,true,TextAnchor.MiddleRight);
-  if(Button(new Rect(17,338,80,25),"Effects off",false)){Array.Clear(effects,0,effects.Length);restart=true;failure="";}
+  if(XR){
+   Label(new Rect(17,314,114,21),"VR hair  Ctrl+H",11,Color.white);
+   for(int i=0;i<3;i++)if(Button(new Rect(129+i*67,314,63,21),hairModes[i],vrHairMode==i))HairMode(i);
+  }
+  if(Button(new Rect(17,338,80,25),"Effects off",false)){if(XR)HairMode(0);Array.Clear(effects,0,effects.Length);restart=true;failure="";}
   if(Button(new Rect(102,338,83,25),"Rescan",false))refreshPT=true;
   Label(new Rect(190,338,140,25),failure!=""?failure:!live?"NOVA inactive":renderLighting&&refreshPT?"Scanning":"Session only",11,muted);
  }
 }
-public sealed class NovaIndirect:MonoBehaviour{
+public sealed class NovaIndirect:NovaIndirectBase {
+ [ImageEffectOpaque]
+ void OnRenderImage(RenderTexture src,RenderTexture dst){ApplyLighting(src,dst);}
+}
+
+// Keep the XR camera's native transparent pass intact. Never insert an opaque
+// image effect between the skinned mesh and transparent CUA draws in stereo.
+public sealed class NovaStereoLighting:NovaIndirectBase {
+ void OnRenderImage(RenderTexture src,RenderTexture dst){ApplyLighting(src,dst);}
+}
+
+public abstract class NovaIndirectBase:MonoBehaviour{
  internal Controller owner;
 
  Vector3 lastPos; Quaternion lastRot;
  Camera cam;DepthTextureMode added;
  CommandBuffer capture;
- RenderTexture source,z;
+ RenderTexture source,z,eyeColor,eyeZ;
 
+ int setupFrame=-1;
  bool fresh=true;
 
- void OnEnable(){cam=GetComponent<Camera>();added=DepthTextureMode.Depth&~cam.depthTextureMode;cam.depthTextureMode|=added;}
+ protected void OnEnable(){cam=GetComponent<Camera>();added=DepthTextureMode.Depth&~cam.depthTextureMode;cam.depthTextureMode|=added;}
  // VaM and some CUAs put alpha materials into the opaque queue without matching depth.
  // Defer these draws for this camera only. Keep the order within the early alpha group.
  readonly System.Collections.Generic.List<Material> alpha=new System.Collections.Generic.List<Material>();
@@ -90,8 +106,8 @@ public sealed class NovaIndirect:MonoBehaviour{
   foreach(var h in highlights)if(h.active){if(h.mat){if(h.key=="_AnisoColor")h.mat.SetColor(h.key,h.color);else h.mat.SetFloat(h.key,h.original);}h.active=false;}
  }
  static int LateQueue(int q){return Mathf.Clamp(q+200,2501,2700);}
- void OnPostRender(){RestoreOrder();}
- void OnPreCull(){
+ protected void OnPostRender(){RestoreOrder();}
+ protected void OnPreCull(){
   RestoreOrder();
   if(!owner||!owner.live)return;
   if(Time.unscaledTime>=nextScan){
@@ -99,7 +115,7 @@ public sealed class NovaIndirect:MonoBehaviour{
    if(owner.IsTestRun)Doorstop.Entrypoint.Log("Hair parameters "+highlights.Count);
    nextScan=Time.unscaledTime+2;
    alpha.Clear();
-   foreach(var r in FindObjectsOfType<Renderer>())foreach(var m in r.sharedMaterials){
+   if(!Controller.XR)foreach(var r in FindObjectsOfType<Renderer>())foreach(var m in r.sharedMaterials){
     if(!m||!m.shader||m.renderQueue>2500)continue;
     var type=m.GetTag("RenderType",false,"");
     if(type=="HairTool"||(type=="Transparent"&&m.shader.name.StartsWith("Custom/Subsurface/"))||
@@ -120,7 +136,7 @@ public sealed class NovaIndirect:MonoBehaviour{
     h.mat.SetFloat(h.key,Mathf.Lerp(h.original,h.target,strength));
    }
   }
-  if(!owner.renderLighting)return;
+  if(Controller.XR||!owner.renderLighting)return;
   foreach(var m in alpha){
    if(!m||m.renderQueue>2500)continue;
    int q=m.renderQueue;restore.Add(m,q);m.renderQueue=LateQueue(q);
@@ -128,30 +144,41 @@ public sealed class NovaIndirect:MonoBehaviour{
  }
  void ClearGI(){
   if(capture!=null){if(cam)cam.RemoveCommandBuffer(CameraEvent.BeforeImageEffectsOpaque,capture);capture.Release();capture=null;}
+  if(eyeColor)Destroy(eyeColor);if(eyeZ)Destroy(eyeZ);eyeColor=eyeZ=null;
   if(source)Destroy(source);if(z)Destroy(z);fresh=true;
  }
- void OnDisable(){
+ protected void OnDisable(){
   RestoreOrder();
   ClearGI();if(cam)cam.depthTextureMode&=~added;
  }
- // Apply lighting before Unity blends hair and other transparent surfaces without depth.
- [ImageEffectOpaque]
- void OnRenderImage(RenderTexture src,RenderTexture dst){
-  if(!owner||!owner.live||!owner.renderLighting||cam.orthographic){Graphics.Blit(src,dst);return;}
+ protected void ApplyLighting(RenderTexture src,RenderTexture dst){
+  bool packed=Controller.Packed(src);
+  if(!owner||!owner.live||!owner.renderLighting||cam.orthographic){Controller.PassThrough(src,dst);return;}
+  int eye=Controller.Eye(cam,src);
+  if((!packed&&eye<0)||setupFrame==Time.frameCount){Controller.PassThrough(src,dst);return;}
   int w=src.width,h=src.height;
-  if(!source||source.width!=w||source.height!=h||!source.IsCreated()||!z.IsCreated()){
-   ClearGI();source=NovaCameraNR.Make(w,h,RenderTextureFormat.ARGBHalf);z=NovaCameraNR.Make(w,h,RenderTextureFormat.RFloat);
+  if(!source||packed!=(eyeColor!=null)||source.width!=w||source.height!=h||!source.IsCreated()||!z.IsCreated()){
+   setupFrame=Time.frameCount;ClearGI();source=NovaCameraNR.Make(w,h,RenderTextureFormat.ARGBHalf);z=NovaCameraNR.Make(w,h,RenderTextureFormat.RFloat);
+   Doorstop.Entrypoint.Log("Lighting "+GetType().Name+" "+w+"x"+h+" "+src.format+" target="+(dst?dst.format.ToString():"screen"));
+   if(packed){eyeColor=NovaCameraNR.Make(w/2,h,RenderTextureFormat.ARGBHalf);eyeZ=NovaCameraNR.Make(w/2,h,RenderTextureFormat.RFloat);}
    capture=new CommandBuffer();capture.name="NOVA indirect light depth";capture.Blit(BuiltinRenderTextureType.Depth,z);
    cam.AddCommandBuffer(CameraEvent.BeforeImageEffectsOpaque,capture);
-   Graphics.Blit(src,dst);return;
+   Controller.PassThrough(src,dst);return;
   }
-  Graphics.Blit(src,source);RenderTexture.active=null;
+  if(packed)Controller.Transfer(src,source);else Graphics.Blit(src,source);
+  if(!Controller.XR)RenderTexture.active=null;
   {
    var tr=cam.transform;
    bool reset=fresh||Vector3.Distance(lastPos,tr.position)>.5f||Quaternion.Angle(lastRot,tr.rotation)>30;
    lastPos=tr.position;lastRot=tr.rotation;
-   owner.RenderPT(cam,source,z,reset);
-   fresh=false;Graphics.Blit(source,dst);
+   if(packed){
+    for(int i=0;i<2;i++){
+     Controller.Slice(source,i,eyeColor);Controller.Slice(z,i,eyeZ);
+     owner.RenderPT(cam,eyeColor,eyeZ,reset,i);
+     Controller.Join(eyeColor,i,source);
+    }
+   }else owner.RenderPT(cam,source,z,reset,eye);
+   fresh=false;if(packed)Controller.Transfer(source,dst);else Graphics.Blit(source,dst);
   }
  }
 }

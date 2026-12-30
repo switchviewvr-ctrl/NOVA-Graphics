@@ -9,7 +9,7 @@ void logpt(std::string s){std::ofstream(dir()/"pt.log",std::ios::app)<<s<<"\n";}
 using Res=ComPtr<ID3D12Resource>;
 using Tex=ComPtr<ID3D11Texture2D>;
 #include "Live.h"
-struct Job{std::vector<MeshFrame> meshes;Tex color,z;float data[176];bool reset;};
+struct Job{std::vector<MeshFrame> meshes;Tex color,z;float data[176];int reset;};
 struct Scene{std::vector<int> counts,indices;std::vector<float> tri;};
 using S=std::shared_ptr<Scene>;
 struct Pending{Job job;S scene;};
@@ -26,12 +26,12 @@ struct PT:Bridge{
  UINT64 done[3]{},submitted=0;
  Pair img,z,out;
  LiveGeometry live; Res staging; Res initial;
- Res tris,idx,blas,tlas,inst,scratch,scratch2,cb[3],g,fx,fxHistory[2],history[2],weights,grad;
+ Res tris,idx,blas,tlas,inst,scratch,scratch2,cb[3],g,fx,fxHistory[4],history[4],weights,grad;
  ComPtr<ID3D12DescriptorHeap> heap;
  ComPtr<ID3D12RootSignature> sig;
  ComPtr<ID3D12PipelineState> steps[5];
- int W,H,w,h,frame=0;UINT stride;
- float prev[16]{};
+ int W,H,w,h,frames[2]{};bool stereo=false;UINT stride;
+ float matrices[2][16]{};
  void wait(UINT64 v){
   if(v&&f12->GetCompletedValue()<v)HR(f12->SetEventOnCompletion(v,nullptr));
  }
@@ -103,7 +103,7 @@ struct PT:Bridge{
   HR(dev->CreateCommandList1(0,D3D12_COMMAND_LIST_TYPE_DIRECT,D3D12_COMMAND_LIST_FLAG_NONE,IID_PPV_ARGS(&list)));
   img=make(W,H,DXGI_FORMAT_R16G16B16A16_FLOAT);z=make(W,H,DXGI_FORMAT_R32_FLOAT);out=make(W,H,DXGI_FORMAT_R16G16B16A16_FLOAT);
   live.init(*this,s->indices,UINT(s->tri.size()/12));if(live.rows)staging=buf(live.rows*768*16);
-  g=tex();fx=tex(true);fxHistory[0]=tex();fxHistory[1]=tex();history[0]=tex();history[1]=tex();weights=buf(128);grad=buf(128);
+  g=tex();fx=tex(true);for(int i=0;i<(stereo?4:2);++i){fxHistory[i]=tex();history[i]=tex();}weights=buf(128);grad=buf(128);
   D3D12_ROOT_PARAMETER p[6]{};
   p[0].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;
   for(int i=1;i<=2;i++){p[i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;p[i].Descriptor.ShaderRegister=i-1;}
@@ -112,12 +112,12 @@ struct PT:Bridge{
   for(int i=4;i<6;i++){p[i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_UAV;p[i].Descriptor.ShaderRegister=i;}
   D3D12_ROOT_SIGNATURE_DESC d={6,p};ComPtr<ID3DBlob> blob,err;
   HR(D3D12SerializeRootSignature(&d,D3D_ROOT_SIGNATURE_VERSION_1,&blob,&err));HR(b->CreateRootSignature(0,blob->GetBufferPointer(),blob->GetBufferSize(),IID_PPV_ARGS(&sig)));
-  D3D12_DESCRIPTOR_HEAP_DESC hd={D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,18,D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+  D3D12_DESCRIPTOR_HEAP_DESC hd={D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,stereo?36u:18u,D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
   HR(b->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&heap)));stride=b->GetDescriptorHandleIncrementSize(hd.Type);
   auto ptr=heap->GetCPUDescriptorHandleForHeapStart();
-  for(int i=0;i<2;i++){
+  for(int i=0;i<(stereo?4:2);i++){
    for(auto r:{img.tex}){b->CreateShaderResourceView(r.Get(),nullptr,ptr);ptr.ptr+=stride;}
-   for(auto r:{z.tex,fx,fxHistory[i],fxHistory[1-i],g,out.tex,history[i],history[1-i]}){b->CreateUnorderedAccessView(r.Get(),nullptr,nullptr,ptr);ptr.ptr+=stride;}
+   for(auto r:{z.tex,fx,fxHistory[i],fxHistory[i^1],g,out.tex,history[i],history[i^1]}){b->CreateUnorderedAccessView(r.Get(),nullptr,nullptr,ptr);ptr.ptr+=stride;}
   }
   int i=0;for(auto name:{"trace","learn","smoothGI","combine","reflectHQ"}){
    std::ifstream f(dir()/(std::string(name)+".bin"),std::ios::binary);
@@ -132,7 +132,10 @@ struct PT:Bridge{
   HR(alloc[i]->Reset());HR(list->Reset(alloc[i].Get(),nullptr));if(value>=3)initial.Reset();
   live.gather(c.Get(),a.Get(),j.meshes,geom->counts);
   if(!value||live.rows)build();
-  if(j.reset)frame=0;
+  // Bits 0/1/2 denote reset, right eye and stereo respectively.
+  int eye=(j.reset>>1)&1;
+  int& frame=frames[eye];auto& prev=matrices[eye];
+  if(j.reset&1)frame=0;
   c->CopyResource(img.view.Get(),j.color.Get());c->CopyResource(z.view.Get(),j.z.Get());
   HR(c->Signal(captured11.Get(),++value));c->Flush();HR(q->Wait(captured12.Get(),value));
   struct Params{float data[176];} par{};
@@ -147,7 +150,7 @@ struct PT:Bridge{
   auto bindAll=[&](){
    list->SetComputeRootSignature(sig.Get());ID3D12DescriptorHeap* heaps[]={heap.Get()};list->SetDescriptorHeaps(1,heaps);
    list->SetComputeRootConstantBufferView(0,cb[i]->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(1,tlas->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(2,tris->GetGPUVirtualAddress());
-   auto h0=heap->GetGPUDescriptorHandleForHeapStart();h0.ptr+=(frame%2)*9*stride;list->SetComputeRootDescriptorTable(3,h0);
+   auto h0=heap->GetGPUDescriptorHandleForHeapStart();h0.ptr+=(eye*2+frame%2)*9*stride;list->SetComputeRootDescriptorTable(3,h0);
    list->SetComputeRootUnorderedAccessView(4,weights->GetGPUVirtualAddress());list->SetComputeRootUnorderedAccessView(5,grad->GetGPUVirtualAddress());
   };
   auto dispatch=[&](int shader,UINT x,UINT y){list->SetPipelineState(steps[shader].Get());list->Dispatch((x+7)/8,(y+7)/8,1);sync();};
@@ -172,9 +175,10 @@ static void __stdcall render(int id){
   Pending p;{std::lock_guard guard(lockPT);p=std::move(jobs[id]);used[id]=false;}
   if(!p.scene||state<0)return;
   D3D11_TEXTURE2D_DESC d{};p.job.color->GetDesc(&d);
-  if(!engine||engine->geom!=p.scene||engine->W!=d.Width||engine->H!=d.Height){
+  bool stereo=(p.job.reset&6)!=0;
+  if(!engine||engine->stereo!=stereo||engine->geom!=p.scene||engine->W!=d.Width||engine->H!=d.Height){
    delete engine;engine=nullptr;ComPtr<ID3D11Device> host;p.job.color->GetDevice(&host);
-   auto fresh=std::make_unique<PT>();fresh->init(host.Get(),d.Width,d.Height,p.scene);engine=fresh.release();
+   auto fresh=std::make_unique<PT>();fresh->stereo=stereo;fresh->init(host.Get(),d.Width,d.Height,p.scene);engine=fresh.release();
   }
   engine->run(p.job);
  }catch(std::exception& e){logpt(e.what());state=-1;}
@@ -199,5 +203,5 @@ API int PTSubmitLive(ID3D11Texture2D* color,ID3D11Texture2D* z,float* d,int rese
  for(int i=0;i<16;i++)if(!used[i]){
  used[i]=true;auto& p=jobs[i];p.scene=current;p.job.meshes.resize(m);
  for(int k=0;k<m;k++){p.job.meshes[k].vertices=verts[k];memcpy(p.job.meshes[k].offset,offsets+3*k,12);}
- p.job.color=color;p.job.z=z;p.job.reset=reset!=0;memcpy(p.job.data,d,sizeof(p.job.data));return i;}return -1;
+ p.job.color=color;p.job.z=z;p.job.reset=reset;memcpy(p.job.data,d,sizeof(p.job.data));return i;}return -1;
 }

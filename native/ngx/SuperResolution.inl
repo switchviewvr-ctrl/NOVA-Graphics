@@ -7,15 +7,18 @@ struct SrFrame {
 struct SuperResolution{
  ComPtr<ID3D11Device> dev;
  ComPtr<ID3D11DeviceContext> ctx;
- P* params{};H* feature{};
- UINT w{},h{},ow{},oh{};
- int mode=-1;bool started=false;
+ P* params{};
+ struct View{H* feature{};UINT w{},h{},ow{},oh{};int mode=-1;} views[2];
+ bool started=false;
  ~SuperResolution(){
-  if(feature)NVSDK_NGX_D3D11_ReleaseFeature(feature);
+  for(auto& v:views)if(v.feature)NVSDK_NGX_D3D11_ReleaseFeature(v.feature);
   if(params)NVSDK_NGX_D3D11_DestroyParameters(params);
   if(started)NVSDK_NGX_D3D11_Shutdown1(dev.Get());
  }
  void run(SrFrame& j){
+  // The right eye owns a distinct temporal feature on the same D3D11 device.
+  auto& [feature,w,h,ow,oh,mode]=views[(j.reset>>1)&1];
+  j.reset&=1;
   D3D11_TEXTURE2D_DESC a{},b{};j.in->GetDesc(&a);j.out->GetDesc(&b);
   if(!started){
    j.in->GetDevice(&dev);dev->GetImmediateContext(&ctx);

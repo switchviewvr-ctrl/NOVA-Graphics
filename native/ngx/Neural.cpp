@@ -255,7 +255,13 @@ static void dispatchNR(int slot,Engine*& active,std::atomic<int>& status,bool ex
  }
 }
 }
-static void __stdcall RenderNR(int slot){dispatchNR(slot,active,status,false);}
+static void __stdcall RenderNR(int slot){
+ if(slot==-2){
+  dispatchNR(-1,captureEngine,captureStatus,true);
+  slot=-1;
+ }
+ dispatchNR(slot,active,status,false);
+}
 static void __stdcall CaptureNR(int slot){dispatchNR(slot,captureEngine,captureStatus,true);}
 extern "C" __declspec(dllexport) void* NovaCaptureEvent(){return (void*)CaptureNR;}
 extern "C" __declspec(dllexport) int NovaCaptureState(){return captureStatus.load();}

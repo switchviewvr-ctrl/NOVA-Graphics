@@ -63,7 +63,7 @@ public sealed partial class NovaCameraNR {
   if(overlay){overlay.enabled=false;Destroy(overlay.gameObject);}
  }
  void ObserveCamera(Camera c){
-  if(!owner||owner.portable||!owner.useNR||!c||c==cam||c==overlay||!c.targetTexture||c.enabled)return;
+  if(Controller.XR||!owner||owner.portable||!owner.useNR||!c||c==cam||c==overlay||!c.targetTexture||c.enabled)return;
   if(c.name!="VRRender_SubCamera"&&c.name!="SubCamera"&&c.name!="HiResScreenshotCamera(Clone)")return;
   var effect=c.GetComponent<NovaCaptureNR>();
   if(!effect){
