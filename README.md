@@ -1,0 +1,51 @@
+# NOVA Graphics
+
+A free desktop graphics plugin by SwitchViewVR. NOVA adds neural rendering, adjustable render resolution, regional controls and lighting effects to Virt-A-Mate.
+
+**Public beta 0.1.0** · Windows x64 · VaM 1.22.0.13 · NVIDIA RTX · Direct3D 11
+
+## Play
+
+**[Download NOVA Graphics for Windows (221 MB)](https://github.com/switchviewvr-ctrl/NOVA-Graphics/releases/download/v0.1.0-beta/NOVA-0.1.0-Beta-BepInEx5-Win64.zip)** · [Beta release notes](https://github.com/switchviewvr-ctrl/NOVA-Graphics/releases/tag/v0.1.0-beta)
+
+Use the Windows ZIP for installation. The source archive contains code only.
+
+1. Close VaM. If you have no loader, install BepInEx 5 x64 beside VaM.exe. The Windows package includes an optional copy. Preserve any existing loader configuration.
+2. Merge the release's BepInEx folder into the VaM directory.
+3. Launch in desktop mode. F5 toggles the menu and F6 compares the original image.
+
+Under DLSS → NR, choose Original, Refined or Stylized. Original is the first neural look. Use F6 for the unprocessed VaM view. Standard runs one pass, Enhanced runs two, and Ultra estimates a third from two passes. Targeting lets you adjust Effect Strength, Light & Color and Detail Strength per area. Under SR, Processing Order sets whether Neural Rendering runs before or after Super Resolution.
+
+Start with 50% reflection resolution. Hidden parts of characters can disappear in reflections. Lighting effects are session-only. This beta targets NVIDIA desktop use. VR and the experimental portable backend are outside this release.
+
+To uninstall, remove BepInEx/plugins/SwitchViewVR.NOVA.dll and BepInEx/NOVA with VaM closed.
+
+## Build from source
+
+Use Windows x64, PowerShell 7, a .NET SDK with Roslyn, Visual Studio with the x64 C++ toolchain, and a Windows SDK containing dxc.exe with Shader Model 6.5 support. The build references the game's own Mono assemblies. It does not install or launch anything.
+
+Supply a local VaM installation, [BepInEx 5.4.23.5 x64](https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.5) and the [NVIDIA DLSS SDK](https://github.com/NVIDIA/DLSS). Fetch Git LFS content for the SDK. It must include the headers and lib/Windows_x86_64/x64/nvsdk_ngx_s.lib.
+
+~~~powershell
+./Build.ps1 -VaM 'D:\Games\VaM' -DLSS 'D:\SDKs\DLSS'
+~~~
+
+If your BepInEx folder is elsewhere, pass -BepInEx with the directory containing core. Output goes to out/stage/BepInEx. Each build creates the managed plugin, both native adapters and five lighting shaders.
+
+For runtime use, supply the two original NVIDIA files separately under out/stage/BepInEx/NOVA/NR before installing. The tested Windows release uses version 310.9.16.0. NR checks the file hash at startup when enabled. The native adapter named nvngx.dll is built from native/ngx and must remain beside them.
+
+| File | Tested SHA-256 |
+| --- | --- |
+| nvngx_dlss.dll | D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E |
+| nvngx_dlssnr.dll | 2BC19BC09A7B89DD44F73E2AC0108FCC586E2154BDD0830F242F4F040E28789F |
+| nvsdk_ngx_s.lib (build only) | 4E5D355086D2BC11E1A0842457D2519EA528EE1F3E112C45679A84960C07DFF3 |
+
+The managed folder contains the BepInEx entry point, UI and camera integration. The portable code is dormant in this build. The native/lighting folder contains the Direct3D bridge, live geometry updates and shader code.
+
+## License
+
+SwitchViewVR's original NOVA source is available under the [MIT License](LICENSE). Contributions and commercial reuse of that code are welcome. Keep the copyright and license notice with copies or substantial portions.
+
+Third-party software retains its own terms. This repository does not include NVIDIA SDK files, models, runtime binaries, VaM, Unity or BepInEx. The MIT grant does not cover those components or authorize redistribution of a linked SDK. Review the [NVIDIA SDK terms](https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt) and applicable runtime terms before distributing builds.
+
+NOVA is an independent community project. NVIDIA and DLSS are trademarks of NVIDIA Corporation. No endorsement by NVIDIA or Meshed VR is implied.

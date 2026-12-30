@@ -1,0 +1,12 @@
+out/
+.vs/
+*.user
+*.obj
+*.exp
+*.lib
+*.dll
+*.pdb
+*.log
+*.bin
+*.zip
+*.ini
