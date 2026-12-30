@@ -4,6 +4,22 @@ A free desktop graphics plugin by SwitchViewVR. NOVA adds neural rendering, adju
 
 **Public beta 0.1.0** · Windows x64 · VaM 1.22.0.13 · NVIDIA RTX · Direct3D 11
 
+## Features
+
+- **DLSS Super Resolution** lets you adjust render resolution with a slider to balance detail and FPS.
+- **Neural Rendering** offers three looks (Original, Refined and Stylized). Use Targeting to adjust strength, color and detail by region.
+- **Neural Guiding** gives you control over indirect light, contact shadows, color bleed and ambient light.
+- **Lighting effects** include ray-traced shadows and reflections, adjustable reflection resolution, skin scattering, hair shading and HDR tonemapping.
+- **Live comparison** lets you switch to the original view with F6 and check FPS and frame time in the menu.
+
+## Could NOVA run on AMD?
+
+**Version 0.1.0 only starts on NVIDIA GPUs.** I don't have an AMD GPU to test with, so I can't confirm Radeon compatibility or performance.
+
+Hair shading works through Unity materials and could be a first candidate for AMD support. Neural Guiding, ray-traced shadows and reflections, skin scattering and HDR tonemapping could also be possible on Radeon GPUs with DirectX Raytracing 1.1 support. They share a lighting backend that would need to be enabled and tested on AMD.
+
+DLSS Super Resolution and Neural Rendering rely on NVIDIA libraries in this build. There is no AMD fallback for either feature.
+
 ## Play
 
 **[Download NOVA Graphics for Windows (221 MB)](https://github.com/switchviewvr-ctrl/NOVA-Graphics/releases/download/v0.1.0-beta/NOVA-0.1.0-Beta-BepInEx5-Win64.zip)** · [Beta release notes](https://github.com/switchviewvr-ctrl/NOVA-Graphics/releases/tag/v0.1.0-beta)
