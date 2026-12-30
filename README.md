@@ -50,6 +50,13 @@ If your BepInEx folder is elsewhere, pass -BepInEx with the directory containing
 
 If you build from source, copy `nvngx_dlss.dll` and `nvngx_dlssnr.dll` into `out/stage/BepInEx/NOVA/NR/` before installing. The tested Windows release uses version 310.9.16.0. NR checks the file hash at startup when enabled. The native adapter named nvngx.dll is built from native/ngx and must remain beside them.
 
+### Official NVIDIA downloads
+
+Both DLLs are included in the NOVA Windows ZIP. For source builds, these official x64 files match the SHA-256 hashes below.
+
+- **Super Resolution** — [NVIDIA DLSS SDK v310.9.16](https://github.com/NVIDIA/DLSS/blob/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlss.dll) · [Download `nvngx_dlss.dll`](https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlss.dll)
+- **Neural Rendering** — [NVIDIA RTX Remix 1.6.1](https://github.com/NVIDIAGameWorks/rtx-remix/releases/tag/remix-1.6.1) · [Download the x64 release ZIP](https://github.com/NVIDIAGameWorks/rtx-remix/releases/download/remix-1.6.1/rtx-remix-for-x64-games-release-remix-1.6.1.zip) and extract only `nvngx_dlssnr.dll` from the archive root.
+
 | File | Tested SHA-256 |
 | --- | --- |
 | nvngx_dlss.dll | D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E |
