@@ -6,7 +6,9 @@ using UnityEngine.Rendering;
 using System.Runtime.InteropServices;
 public partial class Controller{
  internal bool nrRequested;
- internal int nrPercent=100,nrTone=100,nrDetail=100,nrPasses=1,nrStyle;
+ internal int nrPercent=100,nrTone=100,nrDetail=100,nrPasses=2,nrStyle;
+ const int LightDefault=0;
+ internal int lightGuard=LightDefault;
  const int SrDefault=67;
  internal int srPercent=SrDefault;
  int srPreview=SrDefault,srDrag;
@@ -39,7 +41,7 @@ public partial class Controller{
   Label(new Rect(17,182,200,24),"Render Scale",13,Color.white);
   Label(new Rect(214,182,112,24),percent==100?"100%  DLAA":percent+"%",13,gold,true,TextAnchor.MiddleRight);
   DrawTrack(hit,(percent-33)/67f);
-  Label(new Rect(17,232,310,23),XR?"VR / per-eye processing scale":RenderSize(Screen.width,percent)+" × "+RenderSize(Screen.height,percent)+"  →  "+Screen.width+" × "+Screen.height,13,Color.white);
+  Label(new Rect(17,232,310,23),XR?"VR / per-eye processing scale":RenderSize(Screen.width,percent)+" x "+RenderSize(Screen.height,percent)+"  ->  "+Screen.width+" x "+Screen.height,13,Color.white);
   Label(new Rect(17,253,310,20),srDrag!=0?"Release to apply":"Double-click to reset to 67%",11,muted);
  }
  internal bool srOn,srFirst,regions;
@@ -48,7 +50,7 @@ public partial class Controller{
  internal int[] areaAmount=new int[6],areaTone=new int[6],areaDetail=new int[6];
  internal int feather;
  static readonly string[] mainPages={"DLSS","Lighting"},nrPages={"NR","SR","Targeting"};
- static readonly string[] orderNames={"SR → NR","NR → SR"};
+ static readonly string[] orderNames={"SR -> NR","NR -> SR"};
  static readonly string[] areaLabels={"Scene","Head","Torso","Limbs","Genitals","Clothing"};
  int lastDlssPage;
  static readonly string[] areas={"Scene","Head","Torso","Limbs","Gens","Clothes"};
@@ -71,59 +73,134 @@ public partial class Controller{
 
  NovaCameraNR nrCam;
  static readonly string[] nrLooks={"Original","Refined","Stylized"}, nrSteps={"Standard","Enhanced","Ultra"};
- static IntPtr nrModule;
+ // The driver and other plugins can already have an nvngx.dll loaded.
+ // Only load the NOVA adapter from this installation.
+ [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
+ static extern IntPtr LoadLibraryExW(string path,IntPtr file,uint flags);
+ [DllImport("kernel32.dll")] static extern bool FreeLibrary(IntPtr module);
+ static T Export<T>(IntPtr module,string symbol) where T:class {
+  var address=GetProcAddress(module,symbol);
+  if(address==IntPtr.Zero)throw new EntryPointNotFoundException("nvngx.dll missing "+symbol+". Install matching NOVA files.");
+  return (T)(object)Marshal.GetDelegateForFunctionPointer(address,typeof(T));
+ }
+ static IntPtr EventAddress(IntPtr module,string symbol){
+  var address=Export<EventFn>(module,symbol)();
+  if(address==IntPtr.Zero)throw new EntryPointNotFoundException(symbol+" returned no render callback");
+  return address;
+ }
+ internal static IntPtr windowEvent;
+ internal static StateFn windowState;
+ [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+ static extern uint GetModuleFileNameW(IntPtr module,System.Text.StringBuilder buffer,int size);
+ static void BindBridge(string path){
+  // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32
+  var module=LoadLibraryExW(Path.GetFullPath(path),IntPtr.Zero,0x1100);
+  if(module==IntPtr.Zero){
+   int code=Marshal.GetLastWin32Error();
+   throw new DllNotFoundException(path+" or dependency unavailable (Win32 "+code+")");
+  }
+  try{
+   var loaded=new System.Text.StringBuilder(32768);
+   var size=GetModuleFileNameW(module,loaded,loaded.Capacity);
+   if(size==0||size>=loaded.Capacity||!string.Equals(Path.GetFullPath(path),loaded.ToString(),StringComparison.OrdinalIgnoreCase))
+    throw new EntryPointNotFoundException("Expected "+path+" but loaded "+loaded);
+   var queue=Export<FrameFn>(module,"NovaNRFrame7");
+   var nr=Export<StateFn>(module,"NovaNRState");
+   var submit=Export<SrFn>(module,"NovaSRMode");
+   var sr=Export<StateFn>(module,"NovaSRState");
+   var capture=Export<StateFn>(module,"NovaCaptureState");
+   var srCallback=EventAddress(module,"NovaSREvent");
+   var captureCallback=EventAddress(module,"NovaCaptureEvent");
+   var window=Export<StateFn>(module,"NovaWindowState");
+   var windowCallback=EventAddress(module,"NovaWindowEvent");
+   var renderCallback=EventAddress(module,"NovaRenderEvent");
+   // Publish only a complete binding. Unity can retain the callbacks until exit.
+   windowState=window;windowEvent=windowCallback;
+   enqueue=queue;nrState=nr;srSubmit=submit;srState=sr;captureState=capture;
+   srEvent=srCallback;captureEvent=captureCallback;nrEvent=renderCallback;
+  }catch{FreeLibrary(module);throw;}
+ }
+
  internal static IntPtr nrEvent;
  delegate IntPtr EventFn();
- internal delegate int FrameFn(IntPtr src,IntPtr dst,IntPtr motion,IntPtr mask,int passes,int style,int reset,float amount,float tone,float detail);
+ internal delegate int FrameFn(IntPtr src,IntPtr dst,IntPtr motion,IntPtr mask,int passes,int style,int reset,float amount,float tone,float detail,float guard);
  internal delegate int StateFn();
  internal static FrameFn enqueue;
  internal static StateFn nrState;
  string nrFault="";
- bool verifiedNR;
+ bool verifiedNR,verifiedSR;
+ int lastNRFailure;
+ int NRStatus(){
+  if(!nrCam||portable)return 0;
+  int main=nrState();
+  if(XR&&main>=0){int eye=captureState();if(eye<0)return eye;}
+  return main;
+ }
+ static string NRReason(int state){
+  switch(unchecked((uint)state)){
+   case 0xBAD00001:return "NR unsupported by this setup";
+   case 0xBAD00002:return "NGX platform error";
+   case 0xBAD00004:return "NGX feature missing";
+   case 0xBAD00007:case 0xBAD0000B:return "NGX initialization failed";
+   case 0xBAD00008:case 0xBAD0000E:return "Unsupported image format";
+   case 0xBAD0000C:return "Update NVIDIA driver or runtime";
+   case 0xBAD0000D:return "VRAM full. Lower resolution";
+   case 0xBAD0000F:return "Check NGX folder permissions";
+   case 0xBAD00011:return "NGX access denied";
+  }
+  if(state==-2)return "Check NVIDIA driver installation";
+  if(state==-3)return "Cannot load nvngx_dlssnr.dll";
+  if(state==-4)return "Invalid motion buffer";
+  return state==-1?"See NovaNeural.log":"NGX error "+state.ToString("X8");
+ }
+ void RetryNR(){
+  nrFault="";
+  if(NRStatus()>=0)return;
+  // Recreate both eyes together on the render thread. SR has a separate history.
+  GL.IssuePluginEvent(nrEvent,XR?-2:-1);
+  // TickNR clears the logged code once the render thread acknowledges the reset.
+ }
+
  void TickNR(){
   Camera cam=sceneCamera;
   if((!useNR&&!srOn)||!live||!cam||!SuperController.singleton||SuperController.singleton.isLoading){
    ReleaseNR();return;
   }
   if(nrFault!="")return;
-  if(nrCam&&nrCam.gameObject==cam.gameObject&&(!useNR||verifiedNR))return;
+  int state=useNR?NRStatus():0;
+  if(state<0&&lastNRFailure!=state)
+   Doorstop.Entrypoint.Log("Neural Rendering - "+NRReason(state)+" state="+state.ToString("X8")+" GPU="+SystemInfo.graphicsDeviceName+" "+SystemInfo.graphicsDeviceVersion+" See BepInEx/NOVA/NR/NovaNeural.log");
+  lastNRFailure=state<0?state:0;
+  if(nrCam&&nrCam.gameObject==cam.gameObject&&(!useNR||verifiedNR)&&(!srOn||verifiedSR||portable))return;
   ReleaseNR();
   try{
    if(portable&&SystemInfo.graphicsDeviceType==GraphicsDeviceType.Direct3D11){InitPortable();verifiedNR=true;nrCam=cam.gameObject.AddComponent<NovaCameraNR>();nrCam.owner=this;return;}
    if(SystemInfo.graphicsDeviceType!=GraphicsDeviceType.Direct3D11||SystemInfo.graphicsDeviceVendorID!=0x10de)
-    throw new Exception("NVIDIA D3D11 required");
-   if(nrEvent==IntPtr.Zero||(useNR&&!verifiedNR)){
-    string dir=Path.Combine(Doorstop.Entrypoint.Root,"NR");
-    string dll=Path.Combine(dir,"nvngx.dll");
-    if(!File.Exists(dll))throw new Exception("NR module unavailable");
-    if(useNR)using(var sha=System.Security.Cryptography.SHA256.Create())
+    throw new NotSupportedException("NVIDIA D3D11 required");
+   string dir=Path.Combine(Doorstop.Entrypoint.Root,"NR");
+   string dll=Path.Combine(dir,"nvngx.dll");
+   if(nrEvent==IntPtr.Zero&&!File.Exists(dll))throw new FileNotFoundException("Missing nvngx.dll. Extract the full NOVA ZIP.",dll);
+   if(srOn&&!File.Exists(Path.Combine(dir,"nvngx_dlss.dll")))throw new FileNotFoundException("Missing nvngx_dlss.dll");
+   if(srOn)verifiedSR=true;
+   if(useNR&&!verifiedNR){
+    if(!File.Exists(Path.Combine(dir,"nvngx_dlssnr.dll")))throw new FileNotFoundException("Missing nvngx_dlssnr.dll");
+    using(var sha=System.Security.Cryptography.SHA256.Create())
     using(var f=File.OpenRead(Path.Combine(dir,"nvngx_dlssnr.dll")))
      if(BitConverter.ToString(sha.ComputeHash(f)).Replace("-","")!="2BC19BC09A7B89DD44F73E2AC0108FCC586E2154BDD0830F242F4F040E28789F")
-      throw new Exception("Unknown NR runtime");
-    if(useNR)verifiedNR=true;
-    if(nrEvent==IntPtr.Zero){
-    nrModule=LoadLibrary(dll);
-    if(nrModule==IntPtr.Zero)throw new Exception("NR load failed");
-    enqueue=(FrameFn)Marshal.GetDelegateForFunctionPointer(GetProcAddress(nrModule,"NovaNRFrame6"),typeof(FrameFn));
-    nrState=(StateFn)Marshal.GetDelegateForFunctionPointer(GetProcAddress(nrModule,"NovaNRState"),typeof(StateFn));
-    srSubmit=(SrFn)Marshal.GetDelegateForFunctionPointer(GetProcAddress(nrModule,"NovaSRMode"),typeof(SrFn));
-    srState=(StateFn)Marshal.GetDelegateForFunctionPointer(GetProcAddress(nrModule,"NovaSRState"),typeof(StateFn));
-    srEvent=((EventFn)Marshal.GetDelegateForFunctionPointer(GetProcAddress(nrModule,"NovaSREvent"),typeof(EventFn)))();
-    captureEvent=((EventFn)Marshal.GetDelegateForFunctionPointer(GetProcAddress(nrModule,"NovaCaptureEvent"),typeof(EventFn)))();
-    captureState=(StateFn)Marshal.GetDelegateForFunctionPointer(GetProcAddress(nrModule,"NovaCaptureState"),typeof(StateFn));
-    nrEvent=((EventFn)Marshal.GetDelegateForFunctionPointer(GetProcAddress(nrModule,"NovaRenderEvent"),typeof(EventFn)))();
+      throw new InvalidDataException("NR DLL mismatch. Reinstall ZIP");
+    verifiedNR=true;
    }
-   }
+   if(nrEvent==IntPtr.Zero)BindBridge(dll);
    nrCam=cam.gameObject.AddComponent<NovaCameraNR>();nrCam.owner=this;
    Doorstop.Entrypoint.Log("NOVA NR attached "+cam.name+" "+QualitySettings.activeColorSpace+" x"+nrPasses+" tone="+nrTone+" structure="+nrDetail);
-  }catch(Exception e){Doorstop.Entrypoint.Log(e.ToString());nrFault="NR unavailable. Check log";}
+  }catch(Exception e){Doorstop.Entrypoint.Log(e.ToString());nrFault=e is EntryPointNotFoundException?"NOVA files mismatch. Reinstall ZIP":e is FileNotFoundException||e is InvalidDataException||e is NotSupportedException?e.Message:"NOVA unavailable. Check BepInEx log";}
  }
  void ReleaseNR(){
   if(nrCam){nrCam.enabled=false;Destroy(nrCam);nrCam=null;}
  }
- void NrSlider(int y,string label,string key,ref int value,int max){
+ void NrSlider(int y,string label,string key,ref int value,int max,int resetValue=100){
   Label(new Rect(17,y,103,23),label,12,Color.white);
-  int v=Mathf.RoundToInt(Track(new Rect(124,y,150,23),value,0,max,100));
+  int v=Mathf.RoundToInt(Track(new Rect(124,y,150,23),value,0,max,resetValue));
   if(v!=value){value=v;Set(key,v);Changed();}
   Label(new Rect(277,y,52,23),value+"%",12,gold,true,TextAnchor.MiddleRight);
  }
@@ -178,15 +255,18 @@ public partial class Controller{
    Label(new Rect(278,320,53,23),f+" px",12,gold);
    Label(new Rect(17,348,315,24),"100% matches the overall NR settings.",11,muted);return;
   }
-  if(Switch(151,"Neural Rendering",ref nrRequested)){nrFault="";Set("NeuralRendering",nrRequested);}
-  int style=LookRow(185,"Look",nrLooks,nrStyle),passes=1+LookRow(311,"Quality",nrSteps,nrPasses-1);
+  if(Switch(151,"Neural Rendering",ref nrRequested)){if(nrRequested)RetryNR();else nrFault="";Set("NeuralRendering",nrRequested);}
+  int style=LookRow(185,"Look",nrLooks,nrStyle),passes=1+LookRow(319,"Quality",nrSteps,nrPasses-1);
   if(style!=nrStyle||passes!=nrPasses){nrStyle=style;nrPasses=passes;Set("NR4.Style",style);Set("NR4.Passes",passes);Changed();}
-  NrSlider(220,"Effect Strength","NRPercent",ref nrPercent,100);
-  NrSlider(248,"Light & Color","NR4.Tone",ref nrTone,200);
-  NrSlider(276,"Detail Strength","NR4.Detail",ref nrDetail,200);
-  int state=nrCam?nrState():0;
-  string status=!nrRequested?"Neural Rendering off":!useNR?"Effect Strength is 0%":notice!=""?notice:state<0?"Neural Rendering unavailable":state==0?"Starting Neural Rendering":"Active";
-  Label(new Rect(17,348,312,24),status,12,gold,true);
+  NrSlider(212,"Effect Strength","NRPercent",ref nrPercent,100);
+  NrSlider(238,"Light & Color","NR4.Tone",ref nrTone,200);
+  NrSlider(264,"Detail Strength","NR4.Detail",ref nrDetail,200);
+  NrSlider(290,"Light Guard","NR.LightGuard",ref lightGuard,100,LightDefault);
+  int state=NRStatus();
+  string status=!nrRequested?"Neural Rendering off":!useNR?"Effect Strength is 0%":notice!=""?notice:state<0?NRReason(state):state==0?"Starting Neural Rendering":"Active";
+  bool retry=useNR&&live&&!portable&&((notice==""&&state<0)||nrFault!="");
+  Label(new Rect(17,348,retry?249:312,24),status,12,gold,true);
+  if(retry&&Button(new Rect(267,348,62,24),"Retry",false))RetryNR();
  }
 }
 public sealed partial class NovaCameraNR:MonoBehaviour{
@@ -195,6 +275,8 @@ public sealed partial class NovaCameraNR:MonoBehaviour{
  RenderTexture input,output,motion,depth,low,scaled,bigMotion;
  CommandBuffer cmd;
  Quaternion rot;Vector3 pos;bool fresh=true;
+ bool resetNR;
+ internal void InvalidateNRHistory(){resetNR=true;vrReady=0;}
  Matrix4x4 projection;bool jittered;
  float dx,dy;
  NovaOutput display;
@@ -227,6 +309,7 @@ public sealed partial class NovaCameraNR:MonoBehaviour{
  }
  void LateUpdate(){
   if(!owner||!cam)return;
+  SyncWindow();
   if(Controller.XR||cam.stereoEnabled)return;
   PrepareExtras();
   if(low&&Controller.srState()<0){owner.srOn=false;Debug.LogWarning("NOVA SR unavailable. Restoring native resolution.");}
@@ -253,6 +336,9 @@ public sealed partial class NovaCameraNR:MonoBehaviour{
     masks.Render(owner);
    }catch(Exception e){Debug.LogException(e);owner.regions=false;if(masks!=null)masks.Dispose();masks=null;}
   }else if(masks!=null){masks.Dispose();masks=null;}
+  // Keep the projection used by motion vectors in sync when changing FOV after SR.
+  if(!low&&owner&&!owner.srOn&&!Controller.XR&&!cam.stereoEnabled)
+   cam.nonJitteredProjectionMatrix=cam.projectionMatrix;
   if(!low||!owner||!owner.srOn||Controller.srState()<0)return;
   int i=1+(tick++%phases);dx=Halton(i,2);dy=Halton(i,3);
   projection=cam.projectionMatrix;cam.nonJitteredProjectionMatrix=projection;
@@ -295,8 +381,8 @@ public sealed partial class NovaCameraNR:MonoBehaviour{
    if(current!=scaled){fresh=true;display.source=low;Graphics.Blit(src,dst);return;}
   }
   if(owner.useNR&&Controller.nrState()>=0){
-   int i=Controller.enqueue(current.GetNativeTexturePtr(),output.GetNativeTexturePtr(),(bigMotion?bigMotion:motion).GetNativeTexturePtr(),masks==null?IntPtr.Zero:masks.map.GetNativeTexturePtr(),owner.nrPasses,owner.nrStyle,reset?1:0,owner.nrPercent*.01f,owner.nrTone*.01f,owner.nrDetail*.01f);
-   if(i>=0){GL.IssuePluginEvent(Controller.nrEvent,i);if(Controller.nrState()>0)current=output;}
+   int i=Controller.enqueue(current.GetNativeTexturePtr(),output.GetNativeTexturePtr(),(bigMotion?bigMotion:motion).GetNativeTexturePtr(),masks==null?IntPtr.Zero:masks.map.GetNativeTexturePtr(),owner.nrPasses,owner.nrStyle,(reset||resetNR)?1:0,owner.nrPercent*.01f,owner.nrTone*.01f,owner.nrDetail*.01f,owner.lightGuard*.01f);
+   if(i>=0){resetNR=false;GL.IssuePluginEvent(Controller.nrEvent,i);if(Controller.nrState()>0)current=output;}
   }
   // Check SR at the stage that produced it. Downstream NR writes a separate texture.
   if(first){

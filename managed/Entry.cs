@@ -2,7 +2,7 @@ using BepInEx;
 using System.IO;
 using UnityEngine;
 namespace Doorstop {
- [BepInPlugin("com.switchviewvr.nova","NOVA by SwitchViewVR","0.1.1")]
+ [BepInPlugin("com.switchviewvr.nova","NOVA by SwitchViewVR","0.1.2")]
  [BepInProcess("VaM.exe")]
  public sealed class Entrypoint : BaseUnityPlugin {
   internal static readonly string Root=Path.Combine(Paths.BepInExRootPath,"NOVA");

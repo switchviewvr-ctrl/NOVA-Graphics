@@ -71,26 +71,32 @@ template<class... A> auto api(HMODULE m,const char* key){
  if(!f)throw std::runtime_error(key);
  return (R(*)(A...))f;
 }
+// Preserve signed NGX results in the per-view state. Small negatives are local errors.
+struct NRFailure:std::runtime_error{
+ int code;
+ NRFailure(int c,const std::string& msg):std::runtime_error(msg),code(c){}
+};
 static HMODULE driverCore(){
  // NGX feature DLLs retain driver callbacks after Shutdown1. Hold one loader
  // reference until process exit, independently of per-device feature lifetimes.
  static HMODULE const driver=[](){
   auto display=GetModuleHandleW(L"nvwgf2umx.dll");
-  if(!display)throw std::runtime_error("NVIDIA display driver missing");
+  if(!display)throw NRFailure(-2,"NVIDIA display driver missing");
   auto path=folder(display)/L"_nvngx.dll";
   auto h=LoadLibraryExW(path.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
-  if(!h)throw std::runtime_error("NGX driver unavailable");
+  if(!h)throw NRFailure(-2,"NGX driver load error "+std::to_string(GetLastError()));
   char line[96];sprintf_s(line,"NOVA retained NGX driver %p",(void*)h);logmsg(line);
   return h;
  }();
  return driver;
 }
-#define NG(x) do{auto result=(x);if(result!=NVSDK_NGX_Result_Success){char t[128];sprintf_s(t,"NGX line %d result %08x",__LINE__,(unsigned)result);logmsg(t);throw std::runtime_error(t);}}while(0)
+#define NG(x) do{auto result=(x);if(result!=NVSDK_NGX_Result_Success){char t[256];sprintf_s(t,"NGX line %d result %08x %.160s",__LINE__,(unsigned)result,#x);throw NRFailure(int(result)<0?int(result):-1,t);}}while(0)
 struct Job{
  ComPtr<ID3D11Texture2D> in,out,mv;
  int passes,style,reset;
  float strength,tone,detail;
  ComPtr<ID3D11Texture2D> mask;
+ float lightGuard;
 };
 struct Engine:Bridge{
  HMODULE core{},nr{};
@@ -103,7 +109,7 @@ struct Engine:Bridge{
  ComPtr<L> list;
  UINT64 done[3]{};
  UINT width=0,height=0,index=0;
- int last=0,style=-1;unsigned preset=0;int quality=2;
+ int last=0,style=-1;unsigned preset=2;int quality=2;
  void init(ID3D11Device* host,UINT w,UINT h){
   bind(host);width=w;height=h;
   core=driverCore();
@@ -113,7 +119,7 @@ struct Engine:Bridge{
   auto initCore=api<Id,const wchar_t*,D*,V>(core,"Init");
   logmsg("core");if(!coreUsers)NG(initCore(id,dir.c_str(),b.Get(),NVSDK_NGX_Version_API));++coreUsers;driver=true;
   nr=LoadLibraryExW((dir/L"nvngx_dlssnr.dll").c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
-  if(!nr)throw std::runtime_error("NR runtime");
+  if(!nr)throw NRFailure(-3,"nvngx_dlssnr.dll load error "+std::to_string(GetLastError()));
   auto start=api<Id,const wchar_t*,D*,V,const P*>(nr,"Init_Ext");
   logmsg("init");if(!nrUsers)NG(start(id,dir.c_str(),b.Get(),NVSDK_NGX_Version_API,nullptr));++nrUsers;ready=true;
   logmsg("eval");eval=api<L*,const H*,const P*,PFN_NVSDK_NGX_ProgressCallback>(nr,"EvaluateFeature");
@@ -122,7 +128,7 @@ struct Engine:Bridge{
   HR(list->Close());
   for(auto& im:images)im=make(w,h,DXGI_FORMAT_R16G16B16A16_FLOAT);
   for(auto& motion:vectors)motion=make(w,h,DXGI_FORMAT_R16G16_FLOAT);
-  logmsg("NOVA compute queue / double buffer / preset 0");
+  logmsg("NOVA compute queue / double buffer / preset 2 / second pass local tone off");
  }
  void create(int i){
   P*& p=par[i];NG(api<P**>(core,"AllocateParameters")(&p));
@@ -151,7 +157,7 @@ struct Engine:Bridge{
   Pair* rgb=images+2*bank;
   auto& motion=vectors[bank];
   transfer(j,true,bank);
-  
+
   HR(c->Signal(captured11.Get(),++value));c->Flush();HR(q->Wait(captured12.Get(),value));
   constexpr auto read=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,write=D3D12_RESOURCE_STATE_UNORDERED_ACCESS,idle=D3D12_RESOURCE_STATE_COMMON;
   auto change=[&](Pair& buf,D3D12_RESOURCE_STATES from,D3D12_RESOURCE_STATES to){
@@ -166,7 +172,7 @@ struct Engine:Bridge{
    p->Set("DLSSNR.MVec",motion.tex.Get());
    float step=1.f;
    p->Set("DLSSNR.MVecScaleX",-(float)width*step);p->Set("DLSSNR.MVecScaleY",height*step);
-   p->Set("DLSSNR.Intensity",j.strength);p->Set("DLSSNR.LocalToneStrength",j.tone);
+   p->Set("DLSSNR.Intensity",j.strength);p->Set("DLSSNR.LocalToneStrength",i==0 ? j.tone : 0.f);
    p->Set("DLSSNR.LocalStructureStrength",j.detail);p->Set("DLSSNR.GlobalToneStrength",1.f);
    p->Set("DLSSNR.UseAutoMask",1);p->Set("DLSSNR.MaskBlendMode",0u);
    p->Set("DLSSNR.SkinStructureStrength",j.detail);p->Set("DLSSNR.Style",(unsigned)j.style);
@@ -222,6 +228,8 @@ Job pending[128];
 unsigned ticket;
 Engine* active;
 std::atomic<int> status{0};
+Engine* windowEngine;
+std::atomic<int> windowStatus{0};
 Engine* captureEngine;
 std::atomic<int> captureStatus{0};
 static void dispatchNR(int slot,Engine*& active,std::atomic<int>& status,bool exporting){
@@ -233,11 +241,11 @@ static void dispatchNR(int slot,Engine*& active,std::atomic<int>& status,bool ex
  {std::lock_guard lock(guard);j=std::move(pending[slot]);}
  if(!j.in||!j.out||!j.mv)return;
  ComPtr<ID3D11Device> host;j.in->GetDevice(&host);
- try{
+ // Earlier frames may already be queued when the first failure reaches Unity.
+ if(status>=0)try{
   D3D11_TEXTURE2D_DESC desc{},m{};j.in->GetDesc(&desc);j.mv->GetDesc(&m);
   if(desc.Width!=m.Width||desc.Height!=m.Height||desc.SampleDesc.Count!=1||m.SampleDesc.Count!=1)
-    throw std::runtime_error("invalid motion buffer");
-  if(status<0)throw std::runtime_error("disabled");
+    throw NRFailure(-4,"invalid motion buffer");
   if(!active||active->face!=bool(j.reset&4)||active->width!=desc.Width||active->height!=desc.Height||active->a.Get()!=host.Get()){
    delete active;active=nullptr;active=new Engine;
    active->captureOnly=exporting;active->face=bool(j.reset&4);
@@ -248,8 +256,13 @@ static void dispatchNR(int slot,Engine*& active,std::atomic<int>& status,bool ex
   active->run(j);
   int frame=++status;
   if(frame==1||frame%1000==0)logmsg((std::string(exporting?"Capture NR frames submitted ":"NR frames submitted ")+std::to_string(frame)).c_str());
+  return;
+ }catch(const NRFailure& e){
+  status=e.code;logmsg(e.what());
  }catch(const std::exception& e){
   status=-1;logmsg(e.what());
+ }
+ {
   ComPtr<ID3D11DeviceContext> ctx;host->GetImmediateContext(&ctx);
   ctx->CopyResource(j.out.Get(),j.in.Get());
  }
@@ -262,21 +275,29 @@ static void __stdcall RenderNR(int slot){
  }
  dispatchNR(slot,active,status,false);
 }
+static void __stdcall RenderWindow(int slot){dispatchNR(slot,windowEngine,windowStatus,true);}
+extern "C" __declspec(dllexport) void* NovaWindowEvent(){return (void*)RenderWindow;}
+extern "C" __declspec(dllexport) int NovaWindowState(){return windowStatus.load();}
 static void __stdcall CaptureNR(int slot){dispatchNR(slot,captureEngine,captureStatus,true);}
 extern "C" __declspec(dllexport) void* NovaCaptureEvent(){return (void*)CaptureNR;}
 extern "C" __declspec(dllexport) int NovaCaptureState(){return captureStatus.load();}
 extern "C" __declspec(dllexport) int NovaNRState(){return status.load();}
 extern "C" __declspec(dllexport) void* NovaRenderEvent(){return (void*)RenderNR;}
-extern "C" __declspec(dllexport) int NovaNRFrame6(ID3D11Texture2D* src,ID3D11Texture2D* dst,ID3D11Texture2D* mv,ID3D11Texture2D* mask,int passes,int style,int reset,float strength,float tone,float detail){
+extern "C" __declspec(dllexport) int NovaNRFrame7(ID3D11Texture2D* src,ID3D11Texture2D* dst,ID3D11Texture2D* mv,ID3D11Texture2D* mask,int passes,int style,int reset,float strength,float tone,float detail,float lightGuard){
  std::lock_guard lock(guard);
  if(!src||!dst||!mv||passes<1||passes>3||status<0)return -1;
  int slot=(++ticket)&127;
  if(pending[slot].in)return -1;
- pending[slot]=Job{src,dst,mv,passes,style,reset,strength,tone,detail,mask};
+ pending[slot]=Job{src,dst,mv,passes,style,reset,strength,tone,detail,mask,lightGuard};
  return slot;
 }
 
 
+
+// Keep the previous ABI usable with the correction disabled.
+extern "C" __declspec(dllexport) int NovaNRFrame6(ID3D11Texture2D* src,ID3D11Texture2D* dst,ID3D11Texture2D* mv,ID3D11Texture2D* mask,int passes,int style,int reset,float strength,float tone,float detail){
+ return NovaNRFrame7(src,dst,mv,mask,passes,style,reset,strength,tone,detail,0.f);
+}
 
 #include "SuperResolution.inl"
 

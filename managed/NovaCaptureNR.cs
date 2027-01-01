@@ -55,7 +55,23 @@ public sealed partial class NovaCameraNR {
   removed=cam.cullingMask&overlay.cullingMask;cam.cullingMask&=~removed;
  }
  void RestoreOverlay(){if(cam&&removed!=0)cam.cullingMask|=removed;removed=0;}
+ NovaWindowNR secondary;
+ void SyncWindow(){
+  Camera view=owner.useNR&&!owner.portable?owner.WindowView:null;
+  // Desktop uses the normal pipeline for the full window. In XR the headset
+  // keeps both eye contexts and the spectator gets the independent NR slot.
+  Camera target=!view?null:Controller.XR||view.targetTexture&&view!=cam?view:owner.WindowPreview;
+  if(secondary&&(!target||target.gameObject!=secondary.gameObject)){
+   secondary.enabled=false;Destroy(secondary);secondary=null;
+  }
+  if(target&&target!=cam&&!secondary){
+   secondary=target.gameObject.AddComponent<NovaWindowNR>();
+   secondary.owner=owner;
+   Doorstop.Entrypoint.Log("Window NR attached "+target.name);
+  }
+ }
  void StopExtras(){
+  if(secondary){secondary.enabled=false;Destroy(secondary);secondary=null;}
   RestoreHandles();
   ReleaseCapture();
   foreach(var c in captures)if(c){c.enabled=false;Destroy(c);}
@@ -122,8 +138,60 @@ public sealed class NovaCaptureNR:MonoBehaviour {
   if(!eligible||!o||!o.live||!o.useNR||!input||input.width!=src.width||input.height!=src.height||Controller.captureState()<0){Graphics.Blit(src,dst);return;}
   Graphics.Blit(src,input);RenderTexture.active=null;
   // Manual renders can alternate eyes or cube faces. Never reuse another view's history.
-  int slot=Controller.enqueue(input.GetNativeTexturePtr(),output.GetNativeTexturePtr(),motion.GetNativeTexturePtr(),masks==null?IntPtr.Zero:masks.map.GetNativeTexturePtr(),o.nrPasses,o.nrStyle,face?5:1,o.nrPercent*.01f,o.nrTone*.01f,o.nrDetail*.01f);
+  int slot=Controller.enqueue(input.GetNativeTexturePtr(),output.GetNativeTexturePtr(),motion.GetNativeTexturePtr(),masks==null?IntPtr.Zero:masks.map.GetNativeTexturePtr(),o.nrPasses,o.nrStyle,face?5:1,o.nrPercent*.01f,o.nrTone*.01f,o.nrDetail*.01f,o.lightGuard*.01f);
   if(slot<0){Graphics.Blit(src,dst);return;}
   GL.IssuePluginEvent(Controller.captureEvent,slot);parent.Captured();Graphics.Blit(output,dst);
+ }
+}
+
+// Live WindowCamera preview or mono spectator. Never share temporal state
+// with screenshots, the main view or the right eye.
+public sealed class NovaWindowNR:MonoBehaviour{
+ internal Controller owner;
+ Camera cam;
+ DepthTextureMode added;
+ CommandBuffer copy;
+ RenderTexture input,output,motion;
+ int last=-1;
+ Vector3 pos;
+ Quaternion rot;
+ void OnEnable(){
+  cam=GetComponent<Camera>();
+  added=(DepthTextureMode.Depth|DepthTextureMode.MotionVectors)&~cam.depthTextureMode;
+  cam.depthTextureMode|=added;
+ }
+ void Clear(){
+  if(copy!=null){if(cam)cam.RemoveCommandBuffer(CameraEvent.BeforeImageEffects,copy);copy.Release();copy=null;}
+  if(input)Destroy(input);if(output)Destroy(output);if(motion)Destroy(motion);
+  input=output=motion=null;last=-1;
+ }
+ void OnDisable(){
+  Clear();
+  if(cam)cam.depthTextureMode&=~added;
+  if(Controller.windowEvent!=IntPtr.Zero)GL.IssuePluginEvent(Controller.windowEvent,-1);
+ }
+ void OnRenderImage(RenderTexture src,RenderTexture dst){
+  int w=src.width,h=src.height;
+  if(!owner||!owner.live||!owner.useNR||cam.stereoEnabled||w<256||h<256||
+     (long)w*h>16777216||Controller.windowState()<0){Graphics.Blit(src,dst);return;}
+  if(!input||!input.IsCreated()||input.width!=w||input.height!=h||!output.IsCreated()||!motion.IsCreated()){
+   Clear();
+   input=NovaCameraNR.Make(w,h,RenderTextureFormat.ARGBHalf);
+   output=NovaCameraNR.Make(w,h,RenderTextureFormat.ARGBHalf);
+   motion=NovaCameraNR.Make(w,h,RenderTextureFormat.RGHalf);
+   copy=new CommandBuffer();copy.name="NOVA window motion";
+   copy.Blit(BuiltinRenderTextureType.MotionVectors,motion);
+   cam.AddCommandBuffer(CameraEvent.BeforeImageEffects,copy);
+   Graphics.Blit(src,dst);return;
+  }
+  var t=cam.transform;
+  bool reset=last!=Time.frameCount-1||Vector3.Distance(t.position,pos)>.5f||Quaternion.Angle(rot,t.rotation)>30;
+  Graphics.Blit(src,input);
+  int slot=Controller.enqueue(input.GetNativeTexturePtr(),output.GetNativeTexturePtr(),motion.GetNativeTexturePtr(),IntPtr.Zero,
+    owner.nrPasses,owner.nrStyle,reset?1:0,owner.nrPercent*.01f,owner.nrTone*.01f,owner.nrDetail*.01f,owner.lightGuard*.01f);
+  if(slot<0){Graphics.Blit(src,dst);return;}
+  last=Time.frameCount;pos=t.position;rot=t.rotation;
+  GL.IssuePluginEvent(Controller.windowEvent,slot);
+  Graphics.Blit(Controller.windowState()>0?output:src,dst);
  }
 }

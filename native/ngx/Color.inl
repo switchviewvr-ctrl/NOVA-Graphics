@@ -1,3 +1,9 @@
+ComPtr<ID3D11Buffer> guardParams;
+float oldGuard=-1;
+ComPtr<ID3D11ShaderResourceView> stableRead[2];
+ComPtr<ID3D11UnorderedAccessView> stableWrite[2];
+bool reuse=false;
+float oldDetail=-1,oldTone=-1,oldStrength=-1;
 ComPtr<ID3D11ShaderResourceView> refIn[2];ComPtr<ID3D11UnorderedAccessView> refOut[2];
 // Convert Unity linear HDR to display-referred RGB and flip all planes together.
 ComPtr<ID3D11ComputeShader> encode,decode,regional,estimate,regionalEstimate;
@@ -8,6 +14,9 @@ ComPtr<ID3D11UnorderedAccessView> colorOut[2],mvOut[2],targetOut;
 ComPtr<ID3D11Texture2D> cachedIn,cachedOut,cachedMv;
 void converters(){
  static const char* kernel=R"(
+ cbuffer LightGuard : register(b0){float protection;}
+ Texture2D<float4> history:register(t5);
+ RWTexture2D<float4> nextFrame:register(u3);
  Texture2D<float4> firstPass:register(t4);
  Texture2D<float4> mask:register(t3);
  Texture2D<float4> image:register(t0);
@@ -44,6 +53,8 @@ float3 rgb(float3 v){
  // Suppress alternating luminance introduced by the network, retaining the native strand detail.
  float3 lum=float3(.2126,.7152,.0722);
  float mid=dot(x-orig[xy].rgb,lum);
+ float lo=mid,hi=mid;
+ float srcLo=dot(orig[xy].rgb,lum),srcHi=srcLo;
  float axis=0,diag=0;
  [unroll]for(int j=-1;j<=1;j++)[unroll]for(int i=-1;i<=1;i++){
   if(i==0&&j==0)continue;
@@ -53,6 +64,9 @@ float3 rgb(float3 v){
    t=saturate(t+.5*(t-saturate(firstPass[q].rgb)));
   #endif
   float residual=dot(t-orig[q].rgb,lum);
+  float tapY=dot(orig[q].rgb,lum);
+  srcLo=min(srcLo,tapY);srcHi=max(srcHi,tapY);
+  lo=min(lo,residual);hi=max(hi,residual);
   if(i*j==0)axis+=residual;else diag+=residual;
  }
  axis*=.25;diag*=.25;
@@ -60,6 +74,32 @@ float3 rgb(float3 v){
  float coherence=saturate(1.55-abs(mid-diag)/(abs(alt)+.003));
  float amp=smoothstep(.002,.016,abs(alt))*coherence;
  x=saturate(x-clamp(.56*alt,-.055,.055)*amp);
+ // Estimate only the broad NR luminance shift. Reject taps across source edges.
+ [branch] if(protection>0)
+ {
+  float srcY=dot(orig[xy].rgb,lum);
+  float sum=mid,tot=1;
+  [unroll]for(int j=-1;j<=1;j++)[unroll]for(int i=-1;i<=1;i++){
+   if(!i&&!j)continue;
+   int2 q=clamp(int2(xy)+int2(i,j)*4,0,int2(w,h)-1);
+   float3 t=saturate(image[q].rgb);
+   #ifdef ESTIMATE
+   t=saturate(t+.5*(t-saturate(firstPass[q].rgb)));
+   #endif
+   float v=dot(orig[q].rgb,lum);
+
+   float a=1-smoothstep(.04,.18,abs(v-srcY));
+   sum+=a*(dot(t,lum)-v);tot+=a;
+  }
+  // Reduce the correction in deep shadows without expanding dark edges.
+  float protect=smoothstep(.18,.50,srcY)*smoothstep(.10,.36,dot(x,lum));
+  // Soft knee preserves small tonal shifts and limits large relighting.
+  // The detail residual and chroma are independent of this correction.
+  float shift=sum/tot;
+  float knee=lerp(.15,.024,protection);
+  float kept=shift*rsqrt(1+(shift*shift)/(knee*knee));
+  x=saturate(x-protection*protect*(shift-kept));
+ }
  float3 z=lab(x);
  z.yz=lerp(z.yz,lab(orig[xy].rgb).yz,.85);
  float3 y=rgb(z);
@@ -95,7 +135,44 @@ float3 rgb(float3 v){
    float2 edge=min(faceUV,1-faceUV);
    y=lerp(lin(orig[xy].rgb),y,smoothstep(.008,.135,min(edge.x,edge.y)));
   #endif
-  dest[id.xy]=float4(y,orig[xy].a);
+  // Work in the raw Unity target, before the NR vertical flip.
+  float2 size=float2(w,h);
+  float2 prev=float2(id.xy)-vectors[id.xy]*size;
+  float source=dot(orig[xy].rgb,lum);
+  // Accumulate the NR contribution only. Keep this frame's source texture intact.
+  float3 original=sqrt(saturate(lin(orig[xy].rgb)));
+  float3 change=sqrt(saturate(y))-original;
+  if(all(prev>=0)&&all(prev<size-1)){
+   int2 q=int2(prev);
+   float2 f=frac(prev);
+   float4 old=lerp(lerp(history[q],history[q+int2(1,0)],f.x),
+                   lerp(history[q+int2(0,1)],history[q+1],f.x),f.y);
+   // Recover subpixel contrast lost to repeated bilinear reprojection.
+   // Outer taps are used only when their source agrees with the center.
+   if(all(q>=1)&&all(q<int2(w,h)-2)){
+    float4 ring=lerp(history[q-int2(1,0)],history[q+int2(-1,1)],f.y)
+               +lerp(history[q+int2(2,0)],history[q+int2(2,1)],f.y);
+    float4 rows=lerp(history[q-int2(0,1)],history[q+int2(1,-1)],f.x)
+               +lerp(history[q+int2(0,2)],history[q+int2(1,2)],f.x);
+    float2 lobes=f*(1-f);
+    float trust=1-smoothstep(.02,.08,max(abs(ring.a-2*old.a),abs(rows.a-2*old.a)));
+    float3 detail=lobes.x*(2*old.rgb-ring.rgb)+lobes.y*(2*old.rgb-rows.rgb);
+    old.rgb+=trust*clamp(detail*.18,-.014,.014);
+   }
+   if(old.a>0){
+    // Similar luma does not establish a match on newly uncovered surfaces.
+    // When moving, require current local NR structure to support a long history.
+    float motionWeight=smoothstep(.75,10.,length(float2(id.xy)-prev));
+    float support=smoothstep(.002,.016,hi-lo)*smoothstep(.004,.015,srcHi-srcLo);
+    float confidence=1-smoothstep(.018,.075,abs(source-old.a));
+    float3 delta=abs(old.rgb-change);
+    confidence*=1-smoothstep(.045,.135,max(max(delta.r,delta.g),delta.b));
+    change=lerp(change,old.rgb,.90*confidence*lerp(1.,support,motionWeight));
+   }
+  }
+  nextFrame[id.xy]=float4(change,max(source,.0001));
+  float3 current=saturate(original+change);
+  dest[id.xy]=float4(current*current,orig[xy].a);
 
  #endif
  })";
@@ -115,6 +192,7 @@ float3 rgb(float3 v){
   for(int i=0;i<2;i++){
  D3D11_TEXTURE2D_DESC d={width,height,1,1,DXGI_FORMAT_R16G16B16A16_FLOAT,{1,0},D3D11_USAGE_DEFAULT,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS};
  ComPtr<ID3D11Texture2D> r;HR(a->CreateTexture2D(&d,nullptr,&r));HR(a->CreateShaderResourceView(r.Get(),nullptr,&refIn[i]));HR(a->CreateUnorderedAccessView(r.Get(),nullptr,&refOut[i]));
+ r.Reset();HR(a->CreateTexture2D(&d,nullptr,&r));HR(a->CreateShaderResourceView(r.Get(),nullptr,&stableRead[i]));HR(a->CreateUnorderedAccessView(r.Get(),nullptr,&stableWrite[i]));
  }
  for(int i=0;i<4;i++)HR(a->CreateShaderResourceView(images[i].view.Get(),nullptr,&filtered[i]));
  for(int i=0;i<2;++i){HR(a->CreateUnorderedAccessView(images[2*i].view.Get(),nullptr,&colorOut[i]));
@@ -134,9 +212,25 @@ void transfer(const Job& j,bool input,unsigned bank){
   weights.Reset();maskTex=j.mask;
   if(maskTex){D3D11_SHADER_RESOURCE_VIEW_DESC md{};md.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;md.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;md.Texture2D.MipLevels=1;HR(a->CreateShaderResourceView(maskTex.Get(),&md,&weights));}
  }
+ if(!input&&oldGuard!=j.lightGuard){
+  if(!guardParams){
+   D3D11_BUFFER_DESC b={};b.ByteWidth=16;b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+   HR(a->CreateBuffer(&b,nullptr,&guardParams));
+  }
+  float params[4]={j.lightGuard};
+  c->UpdateSubresource(guardParams.Get(),0,nullptr,params,0,0);
+  reuse=false;oldGuard=j.lightGuard;
+ }
  ComPtr<ID3DDeviceContextState> prev;c->SwapDeviceContextState(own.Get(),&prev);
- ID3D11ShaderResourceView* src[]={input?colorIn.Get():filtered[2*bank+j.passes%2].Get(),input?velocityIn.Get():nullptr};
+ ID3D11ShaderResourceView* src[]={input?colorIn.Get():filtered[2*bank+j.passes%2].Get(),velocityIn.Get()};
  ID3D11UnorderedAccessView* dst[]={input?colorOut[bank].Get():targetOut.Get(),input?mvOut[bank].Get():nullptr};
+ if(!input){
+  c->CSSetConstantBuffers(0,1,guardParams.GetAddressOf());
+  if(reuse&&!face&&!(j.reset&1)&&j.style==style&&j.passes==last&&oldDetail==j.detail&&oldTone==j.tone&&oldStrength==j.strength&&!j.mask)
+    c->CSSetShaderResources(5,1,stableRead[1-bank].GetAddressOf());
+  c->CSSetUnorderedAccessViews(3,1,stableWrite[bank].GetAddressOf(),nullptr);
+  oldDetail=j.detail;oldTone=j.tone;oldStrength=j.strength;reuse=!j.mask;
+ }
  bool fast=!input&&(j.reset&8);
  if(fast)c->CSSetShaderResources(4,1,filtered[2*bank+1].GetAddressOf());
  c->CSSetShader(input?encode.Get():fast?(weights?regionalEstimate.Get():estimate.Get()):weights?regional.Get():decode.Get(),nullptr,0);
@@ -146,6 +240,6 @@ void transfer(const Job& j,bool input,unsigned bank){
  c->Dispatch((width+15)/16,(height+15)/16,1);
  src[0]=src[1]=nullptr;dst[0]=dst[1]=nullptr;
  c->CSSetShaderResources(0,2,src);c->CSSetUnorderedAccessViews(0,2,dst,nullptr);
- c->CSSetShaderResources(4,2,src);c->CSSetShaderResources(2,2,src);c->CSSetUnorderedAccessViews(2,1,dst,nullptr);
+ c->CSSetShaderResources(4,2,src);c->CSSetShaderResources(2,2,src);c->CSSetUnorderedAccessViews(2,2,dst,nullptr);
  c->SwapDeviceContextState(prev.Get(),nullptr);
 }

@@ -8,7 +8,30 @@ public partial class Controller {
  internal Camera sceneCamera;
  Camera[] cameras=new Camera[8];
  string lastRig;
+ CameraControl windowControl;
+ float nextWindowSearch;
+ void FindWindow(){
+  var sc=SuperController.singleton;
+  if(!sc||sc.isLoading){windowControl=null;nextWindowSearch=0;return;}
+  if(windowControl||Time.realtimeSinceStartup<nextWindowSearch)return;
+  nextWindowSearch=Time.realtimeSinceStartup+1;
+  var atom=sc.GetAtomByUid("WindowCamera");
+  if(atom)windowControl=atom.GetComponentInChildren<CameraControl>(true);
+ }
+ internal Camera WindowView{
+  get{
+   var c=windowControl?windowControl.cameraToControl:null;
+   return c&&c.isActiveAndEnabled&&!c.stereoEnabled?c:null;
+  }
+ }
+ internal Camera WindowPreview{
+  get{
+   var c=windowControl?windowControl.cameraToControl2:null;
+   return c&&c.isActiveAndEnabled&&c.targetTexture&&!c.stereoEnabled?c:null;
+  }
+ }
  void SelectCamera(){
+  FindWindow();
   var c=Camera.main;
   if(XR){
    if(!StereoScene(c)){
@@ -26,7 +49,15 @@ public partial class Controller {
     lastRig=rig;
     Doorstop.Entrypoint.Log("XR "+XRSettings.loadedDeviceName+" "+rig+" "+XRSettings.eyeTextureWidth+"x"+XRSettings.eyeTextureHeight+" "+XRSettings.eyeTextureDesc.vrUsage);
    }
-  }else if(c&&c.stereoEnabled)c=null;
+  }else{
+   // VaM can keep MonitorRig tagged MainCamera while rendering WindowCamera.
+   var window=WindowView;
+   if(window&&window.targetDisplay==0&&(!window.targetTexture||window==sceneCamera)){
+    var monitor=SuperController.singleton.MonitorCenterCamera;
+    c=monitor&&monitor.isActiveAndEnabled&&monitor.targetDisplay==0&&monitor.depth>window.depth?monitor:window;
+   }
+   if(c&&c.stereoEnabled)c=null;
+  }
   if(c!=sceneCamera||wasXR!=XR){ReleaseNR();ReleaseGI();StopDriver();sceneCamera=c;wasXR=XR;}
  }
  bool wasXR;
@@ -165,7 +196,7 @@ public sealed partial class NovaCameraNR {
   if(sr&&!first)current=StereoSR(current,eye,reset);
   if(current&&vrNR){
    int slot=Controller.enqueue(current.GetNativeTexturePtr(),output.GetNativeTexturePtr(),(bigMotion?bigMotion:motion).GetNativeTexturePtr(),
-    masks==null?IntPtr.Zero:(packed?oneMask:masks.map).GetNativeTexturePtr(),owner.nrPasses,owner.nrStyle,reset,owner.nrPercent*.01f,owner.nrTone*.01f,owner.nrDetail*.01f);
+    masks==null?IntPtr.Zero:(packed?oneMask:masks.map).GetNativeTexturePtr(),owner.nrPasses,owner.nrStyle,reset,owner.nrPercent*.01f,owner.nrTone*.01f,owner.nrDetail*.01f,owner.lightGuard*.01f);
    if(slot>=0){GL.IssuePluginEvent(eye==0?Controller.nrEvent:Controller.captureEvent,slot);current=output;}
    else current=null;
   }

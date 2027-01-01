@@ -17,7 +17,8 @@ public sealed partial class Controller:MonoBehaviour{
  bool Flag(string k,bool d){return Num(k,d?1:0,0,1)==1;}
  void Set(string k,int v){settings[k]=v;dirty=true;}
  void Set(string k,bool v){Set(k,v?1:0);}
- void Changed(){ReleaseNR();}
+ // Keep the GPU context and pass handles alive while editing the look.
+ void Changed(){if(nrCam)nrCam.InvalidateNRHistory();}
  void Awake(){
   qa=false;portable=false;
   if(File.Exists(file))foreach(string line in File.ReadAllLines(file)){
@@ -25,7 +26,8 @@ public sealed partial class Controller:MonoBehaviour{
   }
   RestoreNR();power=Flag("Enabled",true);nrRequested=Flag("NeuralRendering",false);
   foreach(string key in new[]{"NR5.Overlap","NR.Speed","NR6.FG","Small.Reuse"})if(settings.Remove(key))dirty=true;
-  nrPasses=Num("NR4.Passes",1,1,3);nrStyle=Num("NR4.Style",0,0,2);nrTone=Num("NR4.Tone",100,0,200);nrDetail=Num("NR4.Detail",100,0,200);nrPercent=Num("NRPercent",100,0,100);
+  lightGuard=Num("NR.LightGuard",LightDefault,0,100);
+  nrPasses=Num("NR4.Passes",2,1,3);nrStyle=Num("NR4.Style",0,0,2);nrTone=Num("NR4.Tone",100,0,200);nrDetail=Num("NR4.Detail",100,0,200);nrPercent=Num("NRPercent",100,0,100);
   foreach(string k in new List<string>(settings.Keys))if(k.StartsWith("GI.")){settings.Remove(k);dirty=true;}SetupPT();
  }
  void Save(){

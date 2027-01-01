@@ -42,7 +42,7 @@ struct SuperResolution{
   NVSDK_NGX_D3D11_DLSS_Eval_Params ep{};
   ep.Feature.pInColor=j.in.Get();ep.Feature.pInOutput=j.out.Get();
   ep.pInDepth=j.depth.Get();ep.pInMotionVectors=j.mv.Get();
-  ep.InMVScaleX=-float(w);ep.InMVScaleY=float(h);
+  ep.InMVScaleX=-float(w);ep.InMVScaleY=-float(h);
   ep.InJitterOffsetX=j.x;ep.InJitterOffsetY=j.y;
   ep.InReset=j.reset;ep.InRenderSubrectDimensions={w,h};ep.InPreExposure=1;ep.InExposureScale=1;ep.InFrameTimeDeltaInMsec=j.dt;
   NG(NGX_D3D11_EVALUATE_DLSS_EXT(ctx.Get(),feature,params,&ep));
